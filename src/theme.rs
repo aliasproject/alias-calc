@@ -4,9 +4,9 @@
 //! `aliasos-theme-apply` swaps the theme directory in with `mv`, which fires
 //! `IN_MOVED_TO` for `theme` on its parent (the same event
 //! `aliasos-theme-changed` waits on). The theme directory itself briefly
-//! stops existing during the swap, so the parent is what's watched. Omarchy
-//! swaps a `theme` symlink (`IN_CREATE` or `IN_MOVED_TO`) in
-//! `~/.config/omarchy/current`; the same watch covers it.
+//! stops existing during the swap, so the parent is what's watched.
+//! Omarchy's `omarchy-theme-set` swaps its theme in the same way, in
+//! `~/.local/state/omarchy/current`; the same watch covers it.
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -21,8 +21,10 @@ use crate::ui::Palette;
 
 /// Where themes live, in order: the `current` directories that hold
 /// `theme/`. Both paths are fixed under `$HOME`, as `aliasos-theme-apply` and
-/// Omarchy's scripts hard-code them (neither follows `XDG_STATE_HOME` or
-/// `XDG_CONFIG_HOME`).
+/// Omarchy's `omarchy-theme-set` hard-code them (neither follows
+/// `XDG_STATE_HOME`). Omarchy moved its theme from `~/.config/omarchy/current`
+/// to `~/.local/state/omarchy/current` in 4.0, and its migration
+/// (`migrations/1781043107.sh`) removes the old folder.
 fn sources() -> Vec<PathBuf> {
     // An empty HOME would make these relative to the working directory.
     let Some(home) = std::env::var_os("HOME")
@@ -33,7 +35,7 @@ fn sources() -> Vec<PathBuf> {
     };
     vec![
         home.join(".local/state/aliasos/current"),
-        home.join(".config/omarchy/current"),
+        home.join(".local/state/omarchy/current"),
     ]
 }
 
