@@ -17,6 +17,19 @@ With Orca running when it starts, the calculator works with the screen reader: e
 
 Colors follow the live aliasOS theme (`~/.local/state/aliasos/current/theme/colors.toml`), falling back to Omarchy's, and change as soon as the theme does.
 
+### Command line
+
+`--keys` and `--eval` run the same engine without a window, for scripts and agents. `--keys` takes the keypad's keys separated by spaces (`sign`, `backspace` and `clear` by name); `--eval` presses each character, then `=`. `--json` prints what the calculator would show:
+
+```
+$ alias-calc --keys "12 + 3 =" --json
+{"expression":"12 + 3","result":"15","display":"15","status":"ok"}
+$ alias-calc --eval "1/0"
+Error
+```
+
+`status` is `ok`, `error` or `incomplete` (no `=` yet), and `result` is `null` unless it's `ok`. The exit status is 1 for an error and 2 for a bad argument or an unknown key. `alias-calc --help` lists the key names.
+
 ## Build
 
 ```sh
