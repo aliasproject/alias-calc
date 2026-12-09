@@ -5,7 +5,7 @@
 
 use std::process::ExitCode;
 
-use crate::engine::{Calc, Key, Op, key_named};
+use crate::engine::{Calc, EXACT_DIGITS, Key, Op, key_named, significant_digits};
 
 pub const USAGE: &str = "\
 Usage: alias-calc
@@ -15,9 +15,10 @@ Usage: alias-calc
   --keys KEYS        Press keys separated by spaces, as the keypad does:
                      digits (or whole numbers like 12.5), + - * x / ^ = % .,
                      sign, backspace and clear. Example: \"12 + 3 =\"
-  --eval EXPRESSION  Press each character of EXPRESSION, then =. A minus
-                     right after another operator is a negative sign:
-                     \"2*-3\" is -6. Example: \"2+3*4\"
+  --eval EXPRESSION  Numbers and + - * x / ^ %, then =. A minus after an
+                     operator is a negative sign: \"2*-3\" is -6. What the
+                     keypad would change (two operators in a row, a second
+                     point, 17+ digits) is refused. Example: \"2+3*4\"
   --json             Print {\"expression\",\"result\",\"display\",\"status\"}.
                      status is ok, error or incomplete; result is null
                      unless status is ok.
@@ -151,40 +152,121 @@ fn press_words(text: &str) -> Result<Vec<Key>, String> {
     Ok(keys)
 }
 
-/// `--eval`: each character is a key, and `=` comes last. The keypad takes
-/// an operator after an operator as a correction (`2 × −` is `2 −`), which
-/// would quietly change what was written, so a minus there is a negative
-/// sign (`2*-3` is -6) and any other pair is refused, as is a space inside
-/// a number (`1 2`).
+/// A piece of an `--eval` expression.
+#[derive(Debug, PartialEq)]
+enum Token {
+    Number(String),
+    Key(Key),
+}
+
+/// `--eval`: an expression, checked as a whole before any key is pressed.
+///
+/// The keypad quietly corrects some input: an operator after an operator
+/// replaces it, a second point is ignored, a digit after `%` starts a new
+/// entry, and digits past 16 are dropped. Pressing an expression's
+/// characters in turn would hide those changes behind an `ok`, so only this
+/// shape is taken, and anything else exits 2:
+///
+/// `[-] number [%] (operator [-] number [%])* [=]`
+///
+/// A leading minus is pressed as the keypad's minus (`-3^2` is `0 − 3 ^ 2`,
+/// -9). A minus after an operator is a negative sign (`2*-3` is -6), but not
+/// before `^`, where it would square the sign too (`2*-3^2` would be 18).
 fn press_expression(text: &str) -> Result<Vec<Key>, String> {
-    let is_number = |key: Option<Key>| matches!(key, Some(Key::Digit(_) | Key::Point));
-    let mut keys: Vec<Key> = Vec::new();
-    let mut gap = false;
+    let refuse = |why: &str| Err(format!("--eval {text:?}: {why}"));
+
+    let mut tokens = Vec::new();
+    let mut number = String::new();
     for c in text.chars() {
-        if c.is_whitespace() {
-            gap = true;
+        if c.is_ascii_digit() || c == '.' {
+            number.push(c);
             continue;
         }
-        let Some(key) = char_key(c) else {
-            return Err(format!("unknown key {c:?} in --eval"));
+        if !number.is_empty() {
+            tokens.push(Token::Number(std::mem::take(&mut number)));
+        }
+        if c.is_whitespace() {
+            continue;
+        }
+        match char_key(c) {
+            Some(key) => tokens.push(Token::Key(key)),
+            None => return refuse(&format!("unknown key {c:?}")),
+        }
+    }
+    if !number.is_empty() {
+        tokens.push(Token::Number(number));
+    }
+    if tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let minus = Token::Key(Key::Op(Op::Sub));
+    let mut keys = Vec::new();
+    let mut i = 0;
+    loop {
+        // An operand: an optional minus, a number, an optional %.
+        // A minus here is a negative sign, unless it starts the expression.
+        let signed = i > 0 && tokens.get(i) == Some(&minus);
+        if tokens.get(i) == Some(&minus) {
+            keys.push(if signed { Key::Sign } else { Key::Op(Op::Sub) });
+            i += 1;
+        }
+        let Some(Token::Number(digits)) = tokens.get(i) else {
+            return refuse("expected a number");
         };
-        let prev = keys.last().copied();
-        if gap && is_number(prev) && is_number(Some(key)) {
-            return Err(format!("a space inside a number in --eval {text:?}"));
+        if let Err(why) = press_number(digits, &mut keys) {
+            return refuse(&why);
         }
-        gap = false;
-        match (prev, key) {
-            (Some(Key::Op(_)), Key::Op(Op::Sub)) => keys.push(Key::Sign),
-            (Some(Key::Op(_) | Key::Sign), Key::Op(_)) => {
-                return Err(format!("two operators in a row in --eval {text:?}"));
+        i += 1;
+        if signed && tokens.get(i) == Some(&Token::Key(Key::Op(Op::Pow))) {
+            return refuse("a negative number before ^ is ambiguous; use --keys");
+        }
+        if tokens.get(i) == Some(&Token::Key(Key::Percent)) {
+            keys.push(Key::Percent);
+            i += 1;
+        }
+        // Then the end, a final =, or an operator and another operand.
+        match tokens.get(i) {
+            None => break,
+            Some(Token::Key(Key::Equals)) if i + 1 == tokens.len() => break,
+            Some(Token::Key(Key::Equals)) => return refuse("= can only come last"),
+            Some(Token::Key(Key::Op(op))) => {
+                keys.push(Key::Op(*op));
+                i += 1;
             }
-            _ => keys.push(key),
+            Some(Token::Number(_)) if keys.last() == Some(&Key::Percent) => {
+                return refuse("expected an operator after %");
+            }
+            Some(Token::Number(_)) => return refuse("a space inside a number"),
+            Some(Token::Key(_)) => return refuse("expected an operator"),
         }
     }
-    if !keys.is_empty() && keys.last() != Some(&Key::Equals) {
-        keys.push(Key::Equals);
-    }
+    keys.push(Key::Equals);
     Ok(keys)
+}
+
+/// Presses a number's digits, refusing one the keypad would change.
+fn press_number(digits: &str, keys: &mut Vec<Key>) -> Result<(), String> {
+    if digits.matches('.').count() > 1 {
+        return Err(format!("{digits:?} has two points"));
+    }
+    if !digits.bytes().any(|b| b.is_ascii_digit()) {
+        return Err("a point without digits".into());
+    }
+    // As the keypad holds it: leading zeros dropped, ".5" as "0.5".
+    let trimmed = digits.trim_start_matches('0');
+    let entry = if trimmed.starts_with('.') {
+        format!("0{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    if significant_digits(&entry) > EXACT_DIGITS as usize {
+        return Err(format!(
+            "{digits:?} has more than {EXACT_DIGITS} significant digits"
+        ));
+    }
+    keys.extend(digits.chars().filter_map(char_key));
+    Ok(())
 }
 
 fn char_key(c: char) -> Option<Key> {
@@ -312,12 +394,42 @@ mod tests {
 
     #[test]
     fn eval_refuses_what_the_keypad_would_change() {
-        for text in ["2*/3", "2+*3", "2*--3", "1 2", "1. 5"] {
+        for text in [
+            "2*/3",
+            "2+*3",
+            "2*--3",
+            "1 2",
+            "1. 5",
+            "1.5.2",
+            "1.2.3+1",
+            "2*-",
+            "2*-=",
+            "2-",
+            "2+",
+            "*3",
+            "2+3=4",
+            "2==3",
+            "5%2",
+            "%",
+            ".",
+            "2*-3^2",
+            "2^-3^2",
+            "-",
+            "12345678901234567890+1",
+        ] {
             assert!(
                 evaluate(&Input::Eval(text.into())).is_err(),
                 "{text} should be refused"
             );
         }
+        // Sixteen digits are kept; leading zeros don't count.
+        assert_eq!(
+            eval("0001234567890123456").result.as_deref(),
+            Some("1234567890123456")
+        );
+        assert_eq!(eval("-3^2").result.as_deref(), Some("-9"));
+        assert_eq!(eval("2*-3%").result.as_deref(), Some("-0.06"));
+        assert_eq!(eval("2*-.5").result.as_deref(), Some("-1"));
         // Spaces between a number and an operator are fine.
         assert_eq!(eval(" 12 + 3 ").result.as_deref(), Some("15"));
     }

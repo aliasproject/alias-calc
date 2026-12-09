@@ -66,7 +66,7 @@ use std::str::FromStr;
 use rust_decimal::Decimal;
 
 /// Significant digits shown for a decimal value, and the most that can be typed.
-const EXACT_DIGITS: u32 = 16;
+pub(crate) const EXACT_DIGITS: u32 = 16;
 /// Significant digits shown for an `f64` value: what a double holds reliably.
 const FLOAT_DIGITS: u32 = 15;
 /// The fewest significant digits a rounded product or quotient may hold and
@@ -1203,7 +1203,7 @@ fn in_exponent_form(entry: &str) -> bool {
 }
 
 /// Significant digits typed so far; the zero in a leading "0." doesn't count.
-fn significant_digits(entry: &str) -> usize {
+pub(crate) fn significant_digits(entry: &str) -> usize {
     let digits = entry.bytes().filter(u8::is_ascii_digit).count();
     let leading_zero = entry.starts_with("0.") || entry.starts_with("-0.");
     digits - usize::from(leading_zero)
