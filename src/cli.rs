@@ -15,10 +15,12 @@ Usage: alias-calc
   --keys KEYS        Press keys separated by spaces, as the keypad does:
                      digits (or whole numbers like 12.5), + - * x / ^ = % .,
                      sign, backspace and clear. Example: \"12 + 3 =\"
-  --eval EXPRESSION  Numbers and + - * x / ^ %, then =. A minus after an
-                     operator is a negative sign: \"2*-3\" is -6. What the
-                     keypad would change (two operators in a row, a second
-                     point, 17+ digits) is refused. Example: \"2+3*4\"
+  --eval EXPRESSION  Numbers and + - * x / ^, then =. A leading minus is a
+                     minus (\"-3^2\" is -9); a minus after an operator is a
+                     negative sign (\"2*-3\" is -6), but not before ^. What
+                     the keypad would change (two operators in a row, a
+                     second point, 17+ digits) is refused, and so is %:
+                     use --keys for the keypad's percent. Example: \"2+3*4\"
   --json             Print {\"expression\",\"result\",\"display\",\"status\"}.
                      status is ok, error or incomplete; result is null
                      unless status is ok.
@@ -167,11 +169,14 @@ enum Token {
 /// characters in turn would hide those changes behind an `ok`, so only this
 /// shape is taken, and anything else exits 2:
 ///
-/// `[-] number [%] (operator [-] number [%])* [=]`
+/// `[-] number (operator [-] number)* [=]`
 ///
 /// A leading minus is pressed as the keypad's minus (`-3^2` is `0 − 3 ^ 2`,
 /// -9). A minus after an operator is a negative sign (`2*-3` is -6), but not
 /// before `^`, where it would square the sign too (`2*-3^2` would be 18).
+/// `%` is refused: on the keypad it means a percent of the running total
+/// after `+` or `-` (`50+10%` is 55), which no written expression means.
+/// `--keys` presses it as the keypad does.
 fn press_expression(text: &str) -> Result<Vec<Key>, String> {
     let refuse = |why: &str| Err(format!("--eval {text:?}: {why}"));
 
@@ -204,7 +209,7 @@ fn press_expression(text: &str) -> Result<Vec<Key>, String> {
     let mut keys = Vec::new();
     let mut i = 0;
     loop {
-        // An operand: an optional minus, a number, an optional %.
+        // An operand: an optional minus and a number.
         // A minus here is a negative sign, unless it starts the expression.
         let signed = i > 0 && tokens.get(i) == Some(&minus);
         if tokens.get(i) == Some(&minus) {
@@ -221,10 +226,6 @@ fn press_expression(text: &str) -> Result<Vec<Key>, String> {
         if signed && tokens.get(i) == Some(&Token::Key(Key::Op(Op::Pow))) {
             return refuse("a negative number before ^ is ambiguous; use --keys");
         }
-        if tokens.get(i) == Some(&Token::Key(Key::Percent)) {
-            keys.push(Key::Percent);
-            i += 1;
-        }
         // Then the end, a final =, or an operator and another operand.
         match tokens.get(i) {
             None => break,
@@ -234,10 +235,10 @@ fn press_expression(text: &str) -> Result<Vec<Key>, String> {
                 keys.push(Key::Op(*op));
                 i += 1;
             }
-            Some(Token::Number(_)) if keys.last() == Some(&Key::Percent) => {
-                return refuse("expected an operator after %");
-            }
             Some(Token::Number(_)) => return refuse("a space inside a number"),
+            Some(Token::Key(Key::Percent)) => {
+                return refuse("% is the keypad's percent; use --keys for it");
+            }
             Some(Token::Key(_)) => return refuse("expected an operator"),
         }
     }
@@ -416,6 +417,10 @@ mod tests {
             "2^-3^2",
             "-",
             "12345678901234567890+1",
+            "-5%",
+            "2*-3%^2",
+            "50+10%",
+            "5%",
         ] {
             assert!(
                 evaluate(&Input::Eval(text.into())).is_err(),
@@ -428,7 +433,6 @@ mod tests {
             Some("1234567890123456")
         );
         assert_eq!(eval("-3^2").result.as_deref(), Some("-9"));
-        assert_eq!(eval("2*-3%").result.as_deref(), Some("-0.06"));
         assert_eq!(eval("2*-.5").result.as_deref(), Some("-1"));
         // Spaces between a number and an operator are fine.
         assert_eq!(eval(" 12 + 3 ").result.as_deref(), Some("15"));

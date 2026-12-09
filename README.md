@@ -19,7 +19,7 @@ Colors follow the live aliasOS theme (`~/.local/state/aliasos/current/theme/colo
 
 ### Command line
 
-`--keys` and `--eval` run the same engine without a window, for scripts and agents. `--keys` takes the keypad's keys separated by spaces (`sign`, `backspace` and `clear` by name); `--eval` takes an expression of numbers and operators, checks it, then presses its keys and `=`. A minus after an operator is a negative sign (`2*-3` is -6); input the keypad would quietly change (two operators in a row, a second point, a digit after `%`, more than 16 digits, `=` before the end) is refused rather than corrected. `--json` prints what the calculator would show:
+`--keys` and `--eval` run the same engine without a window, for scripts and agents. `--keys` takes the keypad's keys separated by spaces (`sign`, `backspace` and `clear` by name); `--eval` takes an expression of numbers and `+ - * x / ^`, checks it, then presses its keys and `=`. A leading minus is a minus (`-3^2` is -9); a minus after an operator is a negative sign (`2*-3` is -6), but not before `^` (`2*-3^2` is refused). Input the keypad would quietly change (two operators in a row, a second point, more than 16 digits, `=` before the end) is refused rather than corrected. So is `%`, which on the keypad is a percent of the running total (`50 + 10 %` is 55): press it with `--keys`. `--json` prints what the calculator would show:
 
 ```
 $ alias-calc --keys "12 + 3 =" --json
