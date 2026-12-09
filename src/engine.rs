@@ -66,7 +66,7 @@ use std::str::FromStr;
 use rust_decimal::Decimal;
 
 /// Significant digits shown for a decimal value, and the most that can be typed.
-const EXACT_DIGITS: u32 = 16;
+pub(crate) const EXACT_DIGITS: u32 = 16;
 /// Significant digits shown for an `f64` value: what a double holds reliably.
 const FLOAT_DIGITS: u32 = 15;
 /// The fewest significant digits a rounded product or quotient may hold and
@@ -126,6 +126,27 @@ pub enum Key {
     Sign,
     Backspace,
     Clear,
+}
+
+/// The key a name stands for: a digit, `+ - − * × x / ÷ ^ = % .`, `sign`,
+/// `backspace` or `clear`. The tests and `--keys` both use these names, so a
+/// calculation written for one works in the other.
+pub fn key_named(name: &str) -> Option<Key> {
+    Some(match name {
+        "+" => Key::Op(Op::Add),
+        "-" | "−" => Key::Op(Op::Sub),
+        "×" | "*" | "x" => Key::Op(Op::Mul),
+        "÷" | "/" => Key::Op(Op::Div),
+        "^" => Key::Op(Op::Pow),
+        "=" => Key::Equals,
+        "%" => Key::Percent,
+        "." => Key::Point,
+        "sign" => Key::Sign,
+        "backspace" => Key::Backspace,
+        "clear" => Key::Clear,
+        d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => Key::Digit(d.as_bytes()[0] - b'0'),
+        _ => return None,
+    })
 }
 
 /// How exact a value is (see the module docs). Ordered, so a result's level
@@ -896,6 +917,12 @@ impl Calc {
         self.errored
     }
 
+    /// Whether the display shows the result of `=` (not an error, and not
+    /// a number still being entered).
+    pub fn has_result(&self) -> bool {
+        !self.errored && self.result.is_some()
+    }
+
     /// Replaces the number being typed with a pasted one. Accepts spaces
     /// around it, thousands separators in groups of three (`1,234,567.89`),
     /// a decimal comma (`1,5`) and the `−` this calculator shows. Anything
@@ -1176,7 +1203,7 @@ fn in_exponent_form(entry: &str) -> bool {
 }
 
 /// Significant digits typed so far; the zero in a leading "0." doesn't count.
-fn significant_digits(entry: &str) -> usize {
+pub(crate) fn significant_digits(entry: &str) -> usize {
     let digits = entry.bytes().filter(u8::is_ascii_digit).count();
     let leading_zero = entry.starts_with("0.") || entry.starts_with("-0.");
     digits - usize::from(leading_zero)
@@ -1272,23 +1299,7 @@ mod tests {
     /// Presses space-separated keys, the way omacalc's tests do.
     fn press(calc: &mut Calc, keys: &str) {
         for key in keys.split_whitespace() {
-            let key = match key {
-                "+" => Key::Op(Op::Add),
-                "-" | "−" => Key::Op(Op::Sub),
-                "×" | "*" => Key::Op(Op::Mul),
-                "÷" | "/" => Key::Op(Op::Div),
-                "^" => Key::Op(Op::Pow),
-                "=" => Key::Equals,
-                "%" => Key::Percent,
-                "." => Key::Point,
-                "sign" => Key::Sign,
-                "backspace" => Key::Backspace,
-                "clear" => Key::Clear,
-                d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
-                    Key::Digit(d.as_bytes()[0] - b'0')
-                }
-                other => panic!("unknown key {other}"),
-            };
+            let key = key_named(key).unwrap_or_else(|| panic!("unknown key {key}"));
             calc.press(key);
         }
     }
