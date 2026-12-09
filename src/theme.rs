@@ -5,8 +5,9 @@
 //! `IN_MOVED_TO` for `theme` on its parent (the same event
 //! `aliasos-theme-changed` waits on). The theme directory itself briefly
 //! stops existing during the swap, so the parent is what's watched.
-//! Omarchy's `omarchy-theme-set` swaps its theme in the same way, in
-//! `~/.local/state/omarchy/current`; the same watch covers it.
+//! Omarchy's `omarchy-theme-set` removes `theme` and then moves `next-theme`
+//! in, in `~/.local/state/omarchy/current`, which gives the same
+//! `IN_MOVED_TO`; the same watch covers it.
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -320,7 +321,7 @@ color4 = "#5482B4"
         let aliasos = tmp.0.join("aliasos/current");
         let omarchy = tmp.0.join("omarchy/current");
         std::fs::create_dir_all(aliasos.join("next-theme")).unwrap();
-        std::fs::create_dir_all(&omarchy).unwrap();
+        std::fs::create_dir_all(omarchy.join("theme")).unwrap();
         let watch = Watch::on(&[aliasos.clone(), omarchy.clone()], None).unwrap();
         assert_eq!(watch.changed().map(|c| c.theme), Ok(false), "nothing yet");
 
@@ -338,11 +339,14 @@ color4 = "#5482B4"
             "aliasOS's mv counts"
         );
 
-        std::os::unix::fs::symlink(&aliasos, omarchy.join("theme")).unwrap();
+        // omarchy-theme-set: rm -rf theme; mv next-theme theme.
+        std::fs::create_dir(omarchy.join("next-theme")).unwrap();
+        std::fs::remove_dir(omarchy.join("theme")).unwrap();
+        std::fs::rename(omarchy.join("next-theme"), omarchy.join("theme")).unwrap();
         assert_eq!(
             watch.changed().map(|c| c.theme),
             Ok(true),
-            "Omarchy's symlink counts"
+            "Omarchy's rm and mv count"
         );
     }
 
