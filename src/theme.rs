@@ -4,9 +4,10 @@
 //! `aliasos-theme-apply` swaps the theme directory in with `mv`, which fires
 //! `IN_MOVED_TO` for `theme` on its parent (the same event
 //! `aliasos-theme-changed` waits on). The theme directory itself briefly
-//! stops existing during the swap, so the parent is what's watched. Omarchy
-//! swaps a `theme` symlink (`IN_CREATE` or `IN_MOVED_TO`) in
-//! `~/.config/omarchy/current`; the same watch covers it.
+//! stops existing during the swap, so the parent is what's watched.
+//! Omarchy's `omarchy-theme-set` removes `theme` and then moves `next-theme`
+//! in, in `~/.local/state/omarchy/current`, which gives the same
+//! `IN_MOVED_TO`; the same watch covers it.
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -21,8 +22,10 @@ use crate::ui::Palette;
 
 /// Where themes live, in order: the `current` directories that hold
 /// `theme/`. Both paths are fixed under `$HOME`, as `aliasos-theme-apply` and
-/// Omarchy's scripts hard-code them (neither follows `XDG_STATE_HOME` or
-/// `XDG_CONFIG_HOME`).
+/// Omarchy's `omarchy-theme-set` hard-code them (neither follows
+/// `XDG_STATE_HOME`). Omarchy moved its theme from `~/.config/omarchy/current`
+/// to `~/.local/state/omarchy/current` in 4.0, and its migration
+/// (`migrations/1781043107.sh`) removes the old folder.
 fn sources() -> Vec<PathBuf> {
     // An empty HOME would make these relative to the working directory.
     let Some(home) = std::env::var_os("HOME")
@@ -33,7 +36,7 @@ fn sources() -> Vec<PathBuf> {
     };
     vec![
         home.join(".local/state/aliasos/current"),
-        home.join(".config/omarchy/current"),
+        home.join(".local/state/omarchy/current"),
     ]
 }
 
@@ -318,7 +321,7 @@ color4 = "#5482B4"
         let aliasos = tmp.0.join("aliasos/current");
         let omarchy = tmp.0.join("omarchy/current");
         std::fs::create_dir_all(aliasos.join("next-theme")).unwrap();
-        std::fs::create_dir_all(&omarchy).unwrap();
+        std::fs::create_dir_all(omarchy.join("theme")).unwrap();
         let watch = Watch::on(&[aliasos.clone(), omarchy.clone()], None).unwrap();
         assert_eq!(watch.changed().map(|c| c.theme), Ok(false), "nothing yet");
 
@@ -336,11 +339,14 @@ color4 = "#5482B4"
             "aliasOS's mv counts"
         );
 
-        std::os::unix::fs::symlink(&aliasos, omarchy.join("theme")).unwrap();
+        // omarchy-theme-set: rm -rf theme; mv next-theme theme.
+        std::fs::create_dir(omarchy.join("next-theme")).unwrap();
+        std::fs::remove_dir(omarchy.join("theme")).unwrap();
+        std::fs::rename(omarchy.join("next-theme"), omarchy.join("theme")).unwrap();
         assert_eq!(
             watch.changed().map(|c| c.theme),
             Ok(true),
-            "Omarchy's symlink counts"
+            "Omarchy's rm and mv count"
         );
     }
 
