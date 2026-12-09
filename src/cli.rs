@@ -5,7 +5,7 @@
 
 use std::process::ExitCode;
 
-use crate::engine::{Calc, Key, key_named};
+use crate::engine::{Calc, Key, Op, key_named};
 
 pub const USAGE: &str = "\
 Usage: alias-calc
@@ -15,8 +15,9 @@ Usage: alias-calc
   --keys KEYS        Press keys separated by spaces, as the keypad does:
                      digits (or whole numbers like 12.5), + - * x / ^ = % .,
                      sign, backspace and clear. Example: \"12 + 3 =\"
-  --eval EXPRESSION  Press each character of EXPRESSION, then =.
-                     Example: \"2+3*4\"
+  --eval EXPRESSION  Press each character of EXPRESSION, then =. A minus
+                     right after another operator is a negative sign:
+                     \"2*-3\" is -6. Example: \"2+3*4\"
   --json             Print {\"expression\",\"result\",\"display\",\"status\"}.
                      status is ok, error or incomplete; result is null
                      unless status is ok.
@@ -24,7 +25,7 @@ Usage: alias-calc
 Exit status: 0 ok or incomplete, 1 when the calculation has no answer
 (the display shows Error), 2 for a bad argument or an unknown key.
 
-Set ALIAS_CALC_TRACE=1 to print startup timings.";
+Set ALIAS_CALC_TRACE=1 to print the window's startup timings.";
 
 #[derive(Debug, PartialEq)]
 enum Input {
@@ -45,7 +46,11 @@ struct Outcome {
 /// Runs `--keys`/`--eval` from the arguments after the program name.
 pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     let (input, json) = match parse(args) {
-        Ok(parsed) => parsed,
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
         Err(err) => {
             eprintln!("alias-calc: {err} (try --help)");
             return ExitCode::from(2);
@@ -70,7 +75,8 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     }
 }
 
-fn parse(args: impl IntoIterator<Item = String>) -> Result<(Input, bool), String> {
+/// The input and whether to print JSON, or `None` for `--help`.
+fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<(Input, bool)>, String> {
     let mut input = None;
     let mut json = false;
     let mut args = args.into_iter();
@@ -80,6 +86,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<(Input, bool), String
                 json = true;
                 continue;
             }
+            "--help" | "-h" => return Ok(None),
             "--keys" => Input::Keys,
             "--eval" => Input::Eval,
             other => return Err(format!("unknown argument {other:?}")),
@@ -93,40 +100,18 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<(Input, bool), String
         input = Some(make(value));
     }
     match input {
-        Some(input) => Ok((input, json)),
+        Some(input) => Ok(Some((input, json))),
         None => Err("--json needs --keys or --eval".into()),
     }
 }
 
 fn evaluate(input: &Input) -> Result<Outcome, String> {
-    let mut keys = Vec::new();
-    match input {
-        Input::Keys(text) => {
-            for word in text.split_whitespace() {
-                if let Some(key) = key_named(word) {
-                    keys.push(key);
-                } else if word.chars().all(|c| c.is_ascii_digit() || c == '.') {
-                    // A whole number is its digits pressed in turn.
-                    keys.extend(
-                        word.chars()
-                            .filter_map(|c| key_named(c.encode_utf8(&mut [0; 4]))),
-                    );
-                } else {
-                    return Err(format!("unknown key {word:?}"));
-                }
-            }
-        }
-        Input::Eval(text) => {
-            for c in text.chars().filter(|c| !c.is_whitespace()) {
-                match key_named(c.encode_utf8(&mut [0; 4])) {
-                    Some(key) => keys.push(key),
-                    None => return Err(format!("unknown key {c:?} in --eval")),
-                }
-            }
-            if keys.last() != Some(&Key::Equals) {
-                keys.push(Key::Equals);
-            }
-        }
+    let keys = match input {
+        Input::Keys(text) => press_words(text)?,
+        Input::Eval(text) => press_expression(text)?,
+    };
+    if keys.is_empty() {
+        return Err("nothing to press".into());
     }
 
     let mut calc = Calc::new();
@@ -146,6 +131,64 @@ fn evaluate(input: &Input) -> Result<Outcome, String> {
         result: calc.has_result().then(|| calc.copy_text()),
         status,
     })
+}
+
+/// `--keys`: key names separated by spaces, or whole numbers like 12.5.
+fn press_words(text: &str) -> Result<Vec<Key>, String> {
+    let mut keys = Vec::new();
+    for word in text.split_whitespace() {
+        if let Some(key) = key_named(word) {
+            keys.push(key);
+        } else if word.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && word.matches('.').count() <= 1
+        {
+            // A whole number is its digits pressed in turn.
+            keys.extend(word.chars().filter_map(char_key));
+        } else {
+            return Err(format!("unknown key {word:?}"));
+        }
+    }
+    Ok(keys)
+}
+
+/// `--eval`: each character is a key, and `=` comes last. The keypad takes
+/// an operator after an operator as a correction (`2 × −` is `2 −`), which
+/// would quietly change what was written, so a minus there is a negative
+/// sign (`2*-3` is -6) and any other pair is refused, as is a space inside
+/// a number (`1 2`).
+fn press_expression(text: &str) -> Result<Vec<Key>, String> {
+    let is_number = |key: Option<Key>| matches!(key, Some(Key::Digit(_) | Key::Point));
+    let mut keys: Vec<Key> = Vec::new();
+    let mut gap = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            gap = true;
+            continue;
+        }
+        let Some(key) = char_key(c) else {
+            return Err(format!("unknown key {c:?} in --eval"));
+        };
+        let prev = keys.last().copied();
+        if gap && is_number(prev) && is_number(Some(key)) {
+            return Err(format!("a space inside a number in --eval {text:?}"));
+        }
+        gap = false;
+        match (prev, key) {
+            (Some(Key::Op(_)), Key::Op(Op::Sub)) => keys.push(Key::Sign),
+            (Some(Key::Op(_) | Key::Sign), Key::Op(_)) => {
+                return Err(format!("two operators in a row in --eval {text:?}"));
+            }
+            _ => keys.push(key),
+        }
+    }
+    if !keys.is_empty() && keys.last() != Some(&Key::Equals) {
+        keys.push(Key::Equals);
+    }
+    Ok(keys)
+}
+
+fn char_key(c: char) -> Option<Key> {
+    key_named(c.encode_utf8(&mut [0; 4]))
 }
 
 fn to_json(outcome: &Outcome) -> String {
@@ -255,18 +298,53 @@ mod tests {
     #[test]
     fn unknown_keys_are_refused() {
         assert!(evaluate(&Input::Keys("1 + two".into())).is_err());
+        assert!(evaluate(&Input::Keys("1.2.3 =".into())).is_err());
         assert!(evaluate(&Input::Eval("(1+2)".into())).is_err());
+    }
+
+    #[test]
+    fn eval_minus_after_an_operator_is_a_negative_sign() {
+        assert_eq!(eval("2*-3").result.as_deref(), Some("-6"));
+        assert_eq!(eval("2^-1").result.as_deref(), Some("0.5"));
+        assert_eq!(eval("10 / -2").result.as_deref(), Some("-5"));
+        assert_eq!(eval("2--3").result.as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn eval_refuses_what_the_keypad_would_change() {
+        for text in ["2*/3", "2+*3", "2*--3", "1 2", "1. 5"] {
+            assert!(
+                evaluate(&Input::Eval(text.into())).is_err(),
+                "{text} should be refused"
+            );
+        }
+        // Spaces between a number and an operator are fine.
+        assert_eq!(eval(" 12 + 3 ").result.as_deref(), Some("15"));
+    }
+
+    #[test]
+    fn empty_input_is_refused() {
+        assert!(evaluate(&Input::Keys("  ".into())).is_err());
+        assert!(evaluate(&Input::Eval("".into())).is_err());
+    }
+
+    #[test]
+    fn keys_stay_as_the_keypad_has_them() {
+        // --keys presses exactly what it's given, so an operator after an
+        // operator replaces it, as on the keypad.
+        assert_eq!(keys("2 * - 3 =").result.as_deref(), Some("-1"));
     }
 
     #[test]
     fn parses_arguments() {
         assert_eq!(
             parse(args(&["--keys", "1 =", "--json"])),
-            Ok((Input::Keys("1 =".into()), true))
+            Ok(Some((Input::Keys("1 =".into()), true)))
         );
+        assert_eq!(parse(args(&["--keys", "1 =", "--help"])), Ok(None));
         assert_eq!(
             parse(args(&["--eval", "1"])),
-            Ok((Input::Eval("1".into()), false))
+            Ok(Some((Input::Eval("1".into()), false)))
         );
         assert!(parse(args(&["--json"])).is_err());
         assert!(parse(args(&["--keys"])).is_err());

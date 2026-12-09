@@ -19,7 +19,7 @@ Colors follow the live aliasOS theme (`~/.local/state/aliasos/current/theme/colo
 
 ### Command line
 
-`--keys` and `--eval` run the same engine without a window, for scripts and agents. `--keys` takes the keypad's keys separated by spaces (`sign`, `backspace` and `clear` by name); `--eval` presses each character, then `=`. `--json` prints what the calculator would show:
+`--keys` and `--eval` run the same engine without a window, for scripts and agents. `--keys` takes the keypad's keys separated by spaces (`sign`, `backspace` and `clear` by name); `--eval` presses each character, then `=`; a minus right after another operator is a negative sign (`2*-3` is -6), and anything the keypad would quietly change, like two other operators in a row, is refused. `--json` prints what the calculator would show:
 
 ```
 $ alias-calc --keys "12 + 3 =" --json
