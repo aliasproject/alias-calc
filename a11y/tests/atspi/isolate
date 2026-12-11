@@ -1,0 +1,125 @@
+#!/bin/bash
+# Runs a command in a private accessibility session, apart from the
+# desktop's:
+#
+#   a11y/tests/atspi/isolate COMMAND [ARG...]
+#
+# COMMAND gets a scratch XDG_RUNTIME_DIR and HOME, a private session bus
+# (dbus-run-session), a private AT-SPI bus and registry
+# (AT_SPI_BUS_ADDRESS), and bus.py standing in for at-spi-bus-launcher's
+# org.a11y.Bus. No WAYLAND_DISPLAY or DISPLAY is passed on.
+#
+# dbus-run-session alone doesn't keep AT-SPI off the desktop: anything that
+# starts at-spi-bus-launcher with the real XDG_RUNTIME_DIR replaces the
+# live /run/user/$UID/at-spi/bus_0 and breaks Orca (ALI-2095). So the
+# scratch XDG_RUNTIME_DIR is set before the private bus starts, so anything
+# it activates gets it too; with bubblewrap, the real /run/user/$UID is
+# hidden behind an empty tmpfs; and the live socket must be the same file
+# afterwards, or the run fails.
+#
+# Exits 77 (skipped) without dbus-run-session, at-spi2-registryd, or
+# Python 3.10+ with PyGObject and libatspi's typelib.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+
+if [[ ${1:-} != --inside ]]; then
+  registryd=
+  for path in /usr/lib/at-spi2-registryd /usr/libexec/at-spi2-registryd \
+    /usr/lib/at-spi2-core/at-spi2-registryd; do
+    [[ -x $path ]] && registryd=$path && break
+  done
+  conf=/usr/share/defaults/at-spi2/accessibility.conf
+  if [[ -z $registryd || ! -f $conf ]] || ! command -v dbus-run-session >/dev/null ||
+    ! python3 -c 'import gi, os; os.eventfd; gi.require_version("Atspi", "2.0")' 2>/dev/null; then
+    echo "skipped: needs dbus-run-session, at-spi2-registryd and Python 3.10+ with gi and Atspi" >&2
+    exit 77
+  fi
+  (($#)) || { echo "usage: isolate COMMAND [ARG...]" >&2; exit 2; }
+
+  # ISOLATE_WATCH swaps in another path, only to test this guard.
+  live=${ISOLATE_WATCH:-/run/user/$(id -u)/at-spi/bus_0}
+  live_id() { stat -c '%d:%i:%Y' "$live" 2>/dev/null || echo absent; }
+  before=$(live_id)
+  # The check runs on every exit, an interrupted run's too.
+  check_live() {
+    local after
+    after=$(live_id)
+    if [[ $after != "$before" ]]; then
+      echo "FAIL: the live $live changed ($before -> $after): restart at-spi-bus-launcher" >&2
+      return 1
+    fi
+  }
+  # In /tmp, never under the real runtime directory, whatever TMPDIR says.
+  scratch=$(mktemp -d -p /tmp alias-calc-atspi.XXXXXX)
+  child=
+  finish() {
+    local status=$?
+    # A second signal mustn't cut the check short.
+    trap "" TERM INT HUP
+    # An interrupted run stops its session first, so nothing is left to
+    # touch the socket after the check.
+    if [[ -n $child ]]; then
+      kill -TERM -- "-$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+    fi
+    check_live || status=1
+    rm -rf "$scratch"
+    exit "$status"
+  }
+  trap finish EXIT
+  # A foreground child would hold off the trap until it ended: run it in
+  # the background and wait, which a signal interrupts.
+  trap 'exit 143' TERM INT HUP
+  export XDG_RUNTIME_DIR=$scratch/run HOME=$scratch/home
+  mkdir -m 700 "$XDG_RUNTIME_DIR"
+  mkdir "$HOME"
+  unset WAYLAND_DISPLAY DISPLAY AT_SPI_BUS_ADDRESS DBUS_SESSION_BUS_ADDRESS
+  wrap=()
+  if command -v bwrap >/dev/null &&
+    bwrap --dev-bind / / --tmpfs "/run/user/$(id -u)" true 2>/dev/null; then
+    wrap=(bwrap --dev-bind / / --tmpfs "/run/user/$(id -u)" --die-with-parent --)
+  fi
+  # Its own process group, so an interrupted run can stop all of it.
+  setsid "${wrap[@]}" dbus-run-session -- "$0" --inside "$registryd" "$conf" "$@" &
+  child=$!
+  status=0
+  wait "$child" || status=$?
+  child=
+  exit "$status"
+fi
+
+shift
+registryd=$1 conf=$2
+shift 2
+case $(realpath -m "$XDG_RUNTIME_DIR") in
+  /run/user/* | /var/run/user/*)
+    echo "FAIL: XDG_RUNTIME_DIR is under the real runtime directory ($XDG_RUNTIME_DIR)" >&2
+    exit 1
+    ;;
+esac
+pids=()
+cleanup() {
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT HUP
+
+# The AT-SPI bus and its registry, then the stand-in launcher.
+dbus-daemon --config-file="$conf" --nofork --print-address=3 3>"$XDG_RUNTIME_DIR/atspi-address" &
+pids+=($!)
+for _ in $(seq 100); do [[ -s $XDG_RUNTIME_DIR/atspi-address ]] && break; sleep 0.05; done
+AT_SPI_BUS_ADDRESS=$(head -1 "$XDG_RUNTIME_DIR/atspi-address")
+export AT_SPI_BUS_ADDRESS
+"$registryd" --use-gnome-session=false 2>/dev/null &
+pids+=($!)
+python3 -I "$here/bus.py" &
+pids+=($!)
+for _ in $(seq 100); do
+  busctl --user status org.a11y.Bus >/dev/null 2>&1 && break
+  sleep 0.05
+done
+
+"$@" &
+pids+=($!)
+wait "$!"
