@@ -6,4 +6,4 @@ FROM archlinux:latest
 # image.
 RUN pacman -Syu --noconfirm --needed sway kwin weston cosmic-comp mesa dbus \
       wtype wl-clipboard grim libxkbcommon ttf-dejavu at-spi2-core python-gobject \
-    && pacman -Scc --noconfirm
+    && rm -rf /var/cache/pacman/pkg/*
