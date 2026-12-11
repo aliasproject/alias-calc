@@ -97,6 +97,7 @@ jobs:
           (cd "$work/$NAME" && PREFIX=/usr DESTDIR="$stage" ./install.sh)
           test "$("$stage/usr/bin/alias-calc" --eval '6*7')" = 42
           test -f "$stage/usr/lib/alias-calc/libalias_calc_a11y.so"
+          grep -q "^smithay-client-toolkit " "$work/$NAME/THIRD-PARTY-LICENSES"
           desktop-file-validate "$stage/usr/share/applications/com.aliasproject.calc.desktop"
           (cd "$work/$NAME" && PREFIX=/usr DESTDIR="$stage" ./install.sh uninstall)
           test "$(find "$stage" -type f | wc -l)" -eq 0
@@ -129,14 +130,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           ls -l dist
-          # Drafts too (gh release view may not find a draft by its tag).
-          draft=$(gh api "repos/$GH_REPO/releases" --paginate \
-            --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .draft")
-          if [ "$draft" = true ]; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
-          elif [ -n "$draft" ]; then
+          # Listed through the API, drafts included (gh release view may not
+          # find a draft by its tag); there can be more than one per tag.
+          releases() {
+            gh api "repos/$GH_REPO/releases" --paginate \
+              --jq ".[] | select(.tag_name == env.GITHUB_REF_NAME and $1) | .id"
+          }
+          if [ -n "$(releases '(.draft | not)')" ]; then
             echo "$GITHUB_REF_NAME is already published; its files stay as they are" >&2
             exit 1
+          elif [ -n "$(releases '.draft')" ]; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
           else
             gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
               --title "Alias Calc ${GITHUB_REF_NAME#v}" \

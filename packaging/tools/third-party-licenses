@@ -62,7 +62,9 @@ def main():
         root = Path(p["manifest_path"]).parent
         files = sorted(f for f in root.iterdir()
                        if f.is_file() and f.name.lower().startswith(NAMES))
-        if not files and "Apache-2.0" in expr:
+        # Only where Apache-2.0 is a choice on its own ("MIT OR Apache-2.0"),
+        # not where it's one of several that all apply ("MIT AND ...").
+        if not files and "Apache-2.0" in expr.split(" OR ") and " AND " not in expr:
             files = [apache]
         if not files:
             missing.append(f"{p['name']} {p['version']}")
