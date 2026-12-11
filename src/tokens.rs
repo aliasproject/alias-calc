@@ -49,6 +49,51 @@ pub mod aliasos {
     pub const ICON_GLYPH: u32 = 0xF4F4F2;
 }
 
+/// The Built-in light: aliasOS default with background and foreground swapped (Palette::light, src/ui.rs), for a desktop that prefers light and has no aliasOS or Omarchy theme. The app only; the website stays dark. theme's colours.
+pub mod light {
+    /// Theme input. The window's ground, and the website's page. Read from background in colors.toml; this is the built-in fallback (Palette::default, src/ui.rs).
+    pub const BACKGROUND: u32 = 0xD8DDE0;
+
+    /// Theme input, made readable on background, key and key-held. The result, digits and the focus ring in the app; headings and body text on the website.
+    pub const FOREGROUND: u32 = 0x131A1F;
+
+    /// Theme input (accent, else color4, else foreground). The = key's fill, and on the website the primary button's fill and links on background.
+    pub const ACCENT: u32 = 0x7F96A1;
+
+    /// Derived: background 65% of the way to foreground, made readable on background. The expression line; on the website secondary text, captions and the secondary button's border.
+    pub const MUTED: u32 = 0x585E63;
+
+    /// Derived: muted made readable on key and key-held. The C, ±, % and ⌫ labels; on the website comments in code blocks.
+    pub const FUNCTION: u32 = 0x4B5054;
+
+    /// Derived: accent made readable on key and key-held. The ÷ × − + labels; on the website the $ prompt in code blocks.
+    pub const OPERATOR: u32 = 0x404B51;
+
+    /// Derived: background 8% towards foreground (6% on a light theme). Key fills; on the website cards, code blocks and the secondary button's fill, and 1 px dividers.
+    pub const KEY: u32 = 0xCCD1D4;
+
+    /// Derived: background 18% towards foreground (14% light). A held key; on the website a hovered or pressed secondary button.
+    pub const KEY_HELD: u32 = 0xBCC2C5;
+
+    /// Derived: background or foreground, whichever reads better on accent, made readable on it. The = label; the primary button's text on the website.
+    pub const ON_ACCENT: u32 = 0x131A1F;
+
+    /// Derived: accent 25% away from on-accent (lighter under a dark label). A held =; the primary button hovered or pressed on the website.
+    pub const ACCENT_HELD: u32 = 0x9FB0B9;
+
+    /// Derived: accent made readable on background. "Copied" in place of the expression line.
+    pub const NOTICE: u32 = 0x536269;
+
+    /// The app icon's tile (packaging/icons/com.aliasproject.calc.svg). Icon and favicon only, never UI.
+    pub const ICON_TILE: u32 = 0x26262A;
+
+    /// The icon's corner: amber, Alias Calc's colour in the Alias app family. Icon and favicon only, never UI or text.
+    pub const ICON_CORNER: u32 = 0xFFB545;
+
+    /// The four operators drawn on the icon tile. Icon only.
+    pub const ICON_GLYPH: u32 = 0xF4F4F2;
+}
+
 /// The only family. The app compiles 9 KB subsets of Light and Regular into the binary (fonts/); the website self-hosts full JetBrains Mono woff2 files (OFL) in Light, Regular and SemiBold.
 pub const MONO: &str = "JetBrains Mono";
 

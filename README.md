@@ -17,7 +17,7 @@ With a screen reader on (Orca, or any reader that turns on the session's accessi
 
 `ALIAS_CALC_A11Y=1 alias-calc` loads the same accessibility tree with no screen reader running, for a test driver that works through AT-SPI. `ALIAS_CALC_A11Y=0` keeps it off even with a screen reader. `a11y/tests/atspi/status` checks that watch against a real session bus in the same private session. `a11y/tests/atspi/run` checks the library through real AT-SPI on a private bus, with no screen reader or Wayland: it needs `dbus-run-session`, `at-spi2-registryd` and PyGObject with libatspi, and skips (exit 77) without them. It runs inside `a11y/tests/atspi/isolate`, which keeps off the desktop's accessibility bus: a scratch `XDG_RUNTIME_DIR` and `HOME` from the start, the real `/run/user/$UID` hidden with bubblewrap when it's installed, and a failure, on any exit, if the live `at-spi/bus_0` changed.
 
-Colors follow the live aliasOS theme (`~/.local/state/aliasos/current/theme/colors.toml`), falling back to Omarchy's, and change as soon as the theme does.
+Colors follow the live aliasOS theme (`~/.local/state/aliasos/current/theme/colors.toml`), falling back to Omarchy's, and change as soon as the theme does. On other desktops (GNOME, KDE, COSMIC), with neither theme, the calculator follows the desktop's light or dark setting with a built-in light or dark palette, and GNOME's text size, both from the settings portal (`org.freedesktop.portal.Settings`), and changes as soon as they do. Both palettes meet WCAG 2.2 AA, checked by `design/build --check`. `tests/desktop/run` checks this against a stand-in portal on a private bus, and `tests/desktop/screenshots` shows it in headless sway.
 
 ### Command line
 

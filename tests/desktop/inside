@@ -1,0 +1,41 @@
+#!/bin/bash
+# Inside a container (tests/desktop/screenshots): headless sway with the
+# portal, then alias-calc in each case; grim screenshots to /out.
+set -u
+export XDG_RUNTIME_DIR=/tmp/rt; mkdir -p -m 700 $XDG_RUNTIME_DIR
+exec dbus-run-session -- bash -c '
+printf "output HEADLESS-1 resolution 1000x1000\nfor_window [app_id=\".*\"] floating enable\n" > /tmp/s.conf
+WLR_BACKENDS=headless WLR_RENDERER=pixman sway -c /tmp/s.conf >/tmp/sway.log 2>&1 &
+for _ in $(seq 100); do [ -S $XDG_RUNTIME_DIR/wayland-1 ] && break; sleep 0.1; done
+export WAYLAND_DISPLAY=wayland-1
+run() { # name binary scheme scale
+  [ -n "${pp:-}" ] && kill $pp 2>/dev/null; pp=; sleep 0.2
+  if [ "$3" != none ]; then PORTAL_COLOR_SCHEME=$3 PORTAL_TEXT_SCALE=$4 python3 -I /w/portal.py >/dev/null & pp=$!; sleep 0.5; fi
+  ALIAS_CALC_TRACE=1 $2 >/tmp/$1.log 2>&1 & app=$!
+  sleep 1.2
+}
+shot() { grim /out/$1.png; }
+first() { grep -m1 "frame committed" /tmp/$1.log | awk "{print \$2}"; }
+for case in "dark /w/alias-calc 1 1.0" "light /w/alias-calc 2 1.0" "light-large /w/alias-calc 2 1.5"; do
+  set -- $case; run $1 $2 $3 $4; shot $1; echo "$1: first frame $(first $1) ms; $(grep -c "desktop settings read" /tmp/$1.log) portal read"; kill $app; wait $app 2>/dev/null
+done
+# Switching live: start dark, the desktop goes light.
+run switch /w/alias-calc 1 1.0; shot switch-before
+busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop com.aliasproject.calc.TestPortal Set ssv org.freedesktop.appearance color-scheme u 2
+sleep 0.5; shot switch-after; grep "theme changed" /tmp/switch.log | sed "s/^/switch: /"; kill $app; wait $app 2>/dev/null
+# First frame, 10 launches each: an aliasOS theme set (portal never asked), before and after;
+# then no theme with a portal, and no theme with no portal.
+mkdir -p /tmp/home/.local/state/aliasos/current/theme
+printf "background = \"#131a1f\"\nforeground = \"#d8dde0\"\naccent = \"#7f96a1\"\n" > /tmp/home/.local/state/aliasos/current/theme/colors.toml
+times() { # label binary home portal
+  [ -n "${pp:-}" ] && kill $pp 2>/dev/null; pp=; sleep 0.2
+  [ "$4" = yes ] && { PORTAL_COLOR_SCHEME=2 python3 -I /w/portal.py >/dev/null & pp=$!; sleep 0.5; }
+  t=""; for i in $(seq 10); do HOME=$3 ALIAS_CALC_TRACE=1 $2 >/tmp/t.log 2>&1 & a=$!; sleep 0.4; t="$t $(grep -m1 "frame committed" /tmp/t.log | awk "{print \$2}")"; kill $a; wait $a 2>/dev/null; done
+  echo "$1:$t"
+}
+times "aliasOS theme, before" /w/alias-calc-before /tmp/home no
+times "aliasOS theme, after " /w/alias-calc /tmp/home no
+times "no theme, portal, after" /w/alias-calc /root yes
+times "no theme, no portal, after" /w/alias-calc /root no
+times "no theme, before" /w/alias-calc-before /root no
+'

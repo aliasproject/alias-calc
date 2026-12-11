@@ -292,6 +292,20 @@ impl Default for Palette {
     }
 }
 
+impl Palette {
+    /// The built-in light theme, for a desktop that prefers light and has
+    /// no aliasOS or Omarchy theme: the default theme's background and
+    /// foreground swapped, with its accent, through the same rules.
+    /// Its values are the `light` theme in design/tokens.json.
+    pub fn light() -> Self {
+        Palette::new(
+            Color::hex(tokens::light::BACKGROUND),
+            Color::hex(tokens::light::FOREGROUND),
+            Color::hex(tokens::light::ACCENT),
+        )
+    }
+}
+
 /// WCAG contrast ratio between two colors.
 fn contrast(a: Color, b: Color) -> f32 {
     let (la, lb) = (a.luminance(), b.luminance());
@@ -963,25 +977,42 @@ mod tests {
     /// `Palette::new` derives, so a change to the mixes or to `readable()`
     /// that moves one fails here until the tokens are regenerated.
     #[test]
-    fn built_in_palette_is_the_tokens() {
-        let p = Palette::default();
-        for (name, derived, token) in [
-            ("background", p.background, aliasos::BACKGROUND),
-            ("foreground", p.foreground, aliasos::FOREGROUND),
-            ("accent", p.accent, aliasos::ACCENT),
-            ("muted", p.muted, aliasos::MUTED),
-            ("function", p.function, aliasos::FUNCTION),
-            ("operator", p.operator, aliasos::OPERATOR),
-            ("key", p.key, aliasos::KEY),
-            ("key-held", p.key_pressed, aliasos::KEY_HELD),
-            ("on-accent", p.on_accent, aliasos::ON_ACCENT),
-            ("accent-held", p.accent_pressed, aliasos::ACCENT_HELD),
-            ("notice", p.notice, aliasos::NOTICE),
-            // The focus ring is drawn in the foreground.
-            ("focus", p.focus, aliasos::FOREGROUND),
-        ] {
-            assert_eq!(derived, Color::hex(token), "{name}");
+    fn built_in_palettes_are_the_tokens() {
+        macro_rules! check {
+            ($p:expr, $t:ident) => {{
+                let p = $p;
+                for (name, derived, token) in [
+                    ("background", p.background, tokens::$t::BACKGROUND),
+                    ("foreground", p.foreground, tokens::$t::FOREGROUND),
+                    ("accent", p.accent, tokens::$t::ACCENT),
+                    ("muted", p.muted, tokens::$t::MUTED),
+                    ("function", p.function, tokens::$t::FUNCTION),
+                    ("operator", p.operator, tokens::$t::OPERATOR),
+                    ("key", p.key, tokens::$t::KEY),
+                    ("key-held", p.key_pressed, tokens::$t::KEY_HELD),
+                    ("on-accent", p.on_accent, tokens::$t::ON_ACCENT),
+                    ("accent-held", p.accent_pressed, tokens::$t::ACCENT_HELD),
+                    ("notice", p.notice, tokens::$t::NOTICE),
+                    // The focus ring is drawn in the foreground.
+                    ("focus", p.focus, tokens::$t::FOREGROUND),
+                ] {
+                    assert_eq!(derived, Color::hex(token), "{} {name}", stringify!($t));
+                }
+                assert_aa(&p, stringify!($t));
+            }};
         }
+        check!(Palette::default(), aliasos);
+        check!(Palette::light(), light);
+        // The light theme is the dark one's background and foreground
+        // swapped, with its accent.
+        assert_eq!(
+            (
+                tokens::light::BACKGROUND,
+                tokens::light::FOREGROUND,
+                tokens::light::ACCENT
+            ),
+            (aliasos::FOREGROUND, aliasos::BACKGROUND, aliasos::ACCENT)
+        );
         // The operator label's size is KEY_SIZE × operator-scale in the code;
         // its token says the same for the website.
         assert!(
