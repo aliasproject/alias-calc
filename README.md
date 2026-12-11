@@ -47,6 +47,8 @@ Screen reader support is a separate library, `target/release/libalias_calc_a11y.
 ./install.sh uninstall
 ```
 
+A release tarball (`alias-calc-VERSION-ARCH-linux.tar.gz`, x86_64 or aarch64, from the release workflow) holds the built binary and library beside `install.sh`, which then installs those without building: unpack it and run `./install.sh`. It needs glibc 2.39 or newer and libxkbcommon.
+
 It installs `bin/alias-calc`, the screen reader library in `lib/alias-calc/`, the desktop entry (`packaging/com.aliasproject.calc.desktop`, "Calculator" in the launcher) and the icons (`packaging/icons`). aliasOS packages it from the `alias-calc` PKGBUILD in aliasos-pkgs, which builds both first and then runs `PREFIX=/usr DESTDIR="$pkgdir" BIN=target/release/alias-calc LIB=target/release-a11y/libalias_calc_a11y.so ./install.sh`: with `BIN` and `LIB` set, nothing is built.
 
 ## Benchmark

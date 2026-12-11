@@ -1,0 +1,122 @@
+# Release builds (ALI-2350). A pushed version tag (v0.1.3) builds Alias Calc
+# for x86_64 and aarch64 on GitHub's hosted runners (each natively: no cross
+# linker), packs each into a tarball with install.sh, and attaches them to a
+# DRAFT release for that tag. Nothing is public until someone publishes the
+# draft on GitHub; the AUR package is separate and by hand.
+#
+# Built in ubuntu:24.04, so the binary needs glibc 2.39 or newer, and
+# libxkbcommon at run time (as from a source build).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Only the release job writes, and only to this repo's releases.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  DEBIAN_FRONTEND: noninteractive
+  LANG: C.UTF-8
+
+jobs:
+  build:
+    name: build ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            git ca-certificates curl build-essential pkg-config \
+            libxkbcommon-dev desktop-file-utils file >/dev/null
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      # No cache: a release builds from scratch.
+      - name: The tag matches Cargo.toml's version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "tag $GITHUB_REF_NAME but Cargo.toml says $version" >&2
+            exit 1
+          }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p alias-calc
+      - run: cargo build --profile release-a11y --locked -p alias-calc-a11y
+      - name: Pack the tarball
+        run: |
+          name=alias-calc-$VERSION-${{ matrix.arch }}-linux
+          dir=dist/$name
+          mkdir -p "$dir/fonts"
+          cp target/release/alias-calc target/release-a11y/libalias_calc_a11y.so \
+            install.sh README.md LICENSE "$dir/"
+          cp -r packaging "$dir/"
+          rm -r "$dir/packaging/icons/src"   # the icons' drawing sources
+          cp fonts/OFL.txt "$dir/fonts/"
+          test "$(file -b "$dir/alias-calc" | grep -c "${{ matrix.arch == 'x86_64' && 'x86-64' || 'aarch64' }}")" = 1 \
+            || { file "$dir/alias-calc"; exit 1; }
+          tar -C dist --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          echo "NAME=$name" >> "$GITHUB_ENV"
+      # What a user does with it: unpack, install (to a staging folder here),
+      # run, uninstall.
+      - name: The tarball installs and runs
+        run: |
+          work=$(mktemp -d)
+          tar -C "$work" -xzf "dist/$NAME.tar.gz"
+          stage=$(mktemp -d)
+          (cd "$work/$NAME" && PREFIX=/usr DESTDIR="$stage" ./install.sh)
+          test "$("$stage/usr/bin/alias-calc" --eval '6*7')" = 42
+          test -f "$stage/usr/lib/alias-calc/libalias_calc_a11y.so"
+          desktop-file-validate "$stage/usr/share/applications/com.aliasproject.calc.desktop"
+          (cd "$work/$NAME" && PREFIX=/usr DESTDIR="$stage" ./install.sh uninstall)
+          test "$(find "$stage" -type f | wc -l)" -eq 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            dist/${{ env.NAME }}.tar.gz
+            dist/${{ env.NAME }}.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # A draft: publish it on GitHub after checking it. Re-running on the
+      # same tag replaces the files on the existing draft or release.
+      - name: Attach the tarballs to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+              --title "Alias Calc ${GITHUB_REF_NAME#v}" \
+              --notes "Release builds for x86_64 and aarch64 Linux. Unpack one and run ./install.sh (into ~/.local; PREFIX=/usr with sudo for the system). Needs a Wayland desktop, glibc 2.39 or newer and libxkbcommon."
+          fi
