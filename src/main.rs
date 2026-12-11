@@ -6,6 +6,7 @@
 mod a11y;
 mod cli;
 mod clipboard;
+mod dbus;
 mod engine;
 mod input;
 mod render;
