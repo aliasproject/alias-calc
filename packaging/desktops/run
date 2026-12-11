@@ -1,5 +1,6 @@
 #!/bin/bash
-# Runs a built alias-calc under headless sway, KWin (--virtual) and weston,
+# Runs a built alias-calc under headless sway, KWin (--virtual), weston and
+# COSMIC (cosmic-comp nested inside headless sway: it has no headless backend),
 # each in a throwaway Arch container with its own XDG_RUNTIME_DIR and
 # session bus: never the live desktop. Prints the first-frame trace, whether
 # the compositor offered server-side decorations, and that the app was
@@ -17,7 +18,7 @@ mkdir -p "$out"
 docker image inspect alias-calc-desk:local >/dev/null 2>&1 || docker build -q -t alias-calc-desk:local "$here"
 w=$(mktemp -d "$out/w.XXXX"); trap 'rm -rf "$w"' EXIT
 cp "$bin" "$w/alias-calc"; cp "$here/inside" "$w/desk.sh"
-for c in sway kwin weston; do
+for c in sway kwin weston cosmic; do
   echo "== $c"
   docker run --rm --cap-add SYS_NICE -v "$w":/w:ro -v "$out":/out alias-calc-desk:local /w/desk.sh "$c"
 done

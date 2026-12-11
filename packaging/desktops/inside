@@ -1,7 +1,8 @@
 #!/bin/bash
 # Inside the container (packaging/desktops/run): run alias-calc under one headless compositor and report
 # the first frame, decorations, a screenshot where the compositor allows,
-# and that it exits cleanly. $1: sway | kwin | weston
+# and that it stays up. $1: sway | kwin | weston | cosmic (cosmic-comp has
+# no headless backend: it runs nested, winit, inside headless sway)
 set -u
 export XDG_RUNTIME_DIR=/tmp/rt; mkdir -p -m 700 $XDG_RUNTIME_DIR
 out=/out/$1; mkdir -p $out
@@ -11,9 +12,15 @@ case '"$1"' in
         WLR_BACKENDS=headless WLR_RENDERER=pixman sway -c /tmp/sway.conf >/tmp/comp.log 2>&1 & ;;
   kwin) QT_QPA_PLATFORM=offscreen kwin_wayland --virtual --no-lockscreen --socket wayland-1 --width 1280 --height 800 >/tmp/comp.log 2>&1 & ;;
   weston) weston --backend=headless --socket=wayland-1 >/tmp/comp.log 2>&1 & ;;
+  cosmic) printf "output HEADLESS-1 resolution 1280x800\n" > /tmp/sway.conf
+        WLR_BACKENDS=headless WLR_RENDERER=pixman sway -c /tmp/sway.conf >/tmp/sway.log 2>&1 &
+        for _ in $(seq 100); do [ -S $XDG_RUNTIME_DIR/wayland-1 ] && break; sleep 0.1; done
+        WAYLAND_DISPLAY=wayland-1 LIBGL_ALWAYS_SOFTWARE=1 cosmic-comp >/tmp/comp.log 2>&1 & ;;
 esac
-for _ in $(seq 100); do ls $XDG_RUNTIME_DIR/wayland-* >/dev/null 2>&1 && break; sleep 0.1; done
-export WAYLAND_DISPLAY=$(basename $(ls $XDG_RUNTIME_DIR/wayland-? | head -1))
+want=wayland-1; [ '"$1"' = cosmic ] && want=wayland-2
+for _ in $(seq 100); do [ -S $XDG_RUNTIME_DIR/$want ] && break; sleep 0.1; done
+sleep 1
+export WAYLAND_DISPLAY=$want
 echo "compositor socket: $WAYLAND_DISPLAY"
 WAYLAND_DEBUG=1 ALIAS_CALC_TRACE=1 /w/alias-calc > /tmp/app.log 2>&1 & app=$!
 sleep 2
