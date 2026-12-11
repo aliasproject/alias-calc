@@ -15,6 +15,7 @@
 
 use std::io;
 use std::os::fd::BorrowedFd;
+use std::os::unix::net::SocketAddr;
 use std::time::Duration;
 
 use crate::dbus::{Bus, Message, RETURN, SIGNAL, Value};
@@ -36,17 +37,26 @@ pub struct Status {
     /// The Gets in flight: the serial of the second, and whether a reply
     /// so far said "on".
     pending: Option<(u32, bool)>,
+    /// A change signal came while Gets were in flight: their answers may
+    /// be from before it, so ask again once they're in.
+    again: bool,
 }
 
 impl Status {
     /// Connects, asks, and waits up to `TIMEOUT` for the answer: the
-    /// connection (to keep watching) and whether accessibility is on. None
-    /// when there's no session bus or it doesn't answer.
+    /// connection (to keep watching) and whether accessibility is on. A
+    /// bus that hasn't answered by then reads as off for now, and its
+    /// answer comes through `changed`. None when there's no session bus.
     pub fn connect() -> Option<(Status, bool)> {
+        Status::connect_at(crate::dbus::addresses())
+    }
+
+    fn connect_at(addresses: Vec<SocketAddr>) -> Option<(Status, bool)> {
         let run = || -> io::Result<(Status, bool)> {
             let mut status = Status {
-                bus: Bus::open(TIMEOUT)?,
+                bus: Bus::open_at(addresses, TIMEOUT)?,
                 pending: None,
+                again: false,
             };
             let mut out = Vec::new();
             status.bus.hello(&mut out);
@@ -54,13 +64,24 @@ impl Status {
             status.bus.add_match(&mut out, OWNER);
             status.ask(&mut out);
             status.bus.send(&out)?;
-            let on = loop {
-                let msg = status.bus.next()?;
-                if let Some(on) = status.handle(msg)? {
-                    break on;
+            let mut on = loop {
+                match status.bus.next() {
+                    Ok(msg) => {
+                        if let Some(on) = status.handle(msg)? {
+                            break on;
+                        }
+                    }
+                    // Slow: off for now, and keep watching for the answer.
+                    Err(e) if crate::dbus::not_yet(&e) => break false,
+                    Err(e) => return Err(e),
                 }
             };
             status.bus.watch()?;
+            // A change may already be read in with the replies: the fd
+            // won't poll readable for it again.
+            if !on && let Some(now) = status.changed()? {
+                on = now;
+            }
             Ok((status, on))
         };
         run().ok()
@@ -82,6 +103,9 @@ impl Status {
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(seen),
+                // An "on" already read still counts: the bridge starts and
+                // the watch ends anyway.
+                Err(_) if seen == Some(true) => return Ok(seen),
                 Err(e) => return Err(e),
             }
         }
@@ -93,9 +117,9 @@ impl Status {
         // Either match: the body needn't be read, as fresh Gets answer it.
         if msg.kind == SIGNAL {
             if self.pending.is_none() {
-                let mut out = Vec::new();
-                self.ask(&mut out);
-                self.bus.send(&out)?;
+                self.send_ask()?;
+            } else {
+                self.again = true;
             }
             return Ok(None);
         }
@@ -109,6 +133,13 @@ impl Status {
                         && crate::dbus::variant(&msg.body) == Some(Value::Bool(true)));
                 if s == last {
                     self.pending = None;
+                    if self.again {
+                        // These answers may be from before the change: an
+                        // "on" holds, but an "off" waits for fresh ones.
+                        self.again = false;
+                        self.send_ask()?;
+                        return Ok(on.then_some(true));
+                    }
                     return Ok(Some(on));
                 }
                 self.pending = Some((last, on));
@@ -116,6 +147,13 @@ impl Status {
             _ => {}
         }
         Ok(None)
+    }
+
+    /// Both Gets, together.
+    fn send_ask(&mut self) -> io::Result<()> {
+        let mut out = Vec::new();
+        self.ask(&mut out);
+        self.bus.send(&out)
     }
 
     /// Both Gets, together.
@@ -284,6 +322,67 @@ mod tests {
         println!("org.a11y.Bus appearing, on, seen in {:?}", start.elapsed());
     }
 
+    /// A change while the Gets are out asks again once they're in: their
+    /// answers may be from before it.
+    #[test]
+    fn a_change_while_asking_asks_again() {
+        use crate::dbus::tests::signal;
+        use std::io::Read;
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.set_nonblocking(true).unwrap();
+        let mut s = Status {
+            bus: Bus::over(a),
+            pending: Some((5, false)),
+            again: false,
+        };
+        let mut sent = || b.read(&mut [0u8; 4096]).unwrap_or(0);
+        assert_eq!(
+            s.handle(parse(&signal()).unwrap().unwrap().0).unwrap(),
+            None
+        );
+        assert_eq!(sent(), 0, "nothing sent while the Gets are out");
+        s.handle(parse(&reply(4, false)).unwrap().unwrap().0)
+            .unwrap();
+        let stale = s
+            .handle(parse(&reply(5, false)).unwrap().unwrap().0)
+            .unwrap();
+        assert_eq!(
+            stale, None,
+            "an off from before the change isn't the answer"
+        );
+        assert!(sent() > 0, "asked again");
+        assert_eq!(s.pending, Some((s.bus.serial(), false)));
+    }
+
+    /// A bus that answers after `TIMEOUT` reads as off at first, holds
+    /// up startup no longer than that, and is still heard. Its Gets are
+    /// serials 4 and 5, after Hello and two AddMatches.
+    #[test]
+    fn a_slow_bus_is_off_for_now_then_heard() {
+        use crate::dbus::tests::{fake_bus, wait_for};
+        use std::os::fd::AsRawFd;
+        let answers = vec![reply(4, false), reply(5, true)];
+        let addr = fake_bus("status-slow", TIMEOUT * 3, answers, false);
+        let start = Instant::now();
+        let (mut status, on) = Status::connect_at(vec![addr]).expect("connected");
+        let took = start.elapsed();
+        assert!(!on);
+        assert!(took < TIMEOUT + Duration::from_millis(30), "{took:?}");
+        let fd = status.fd().as_raw_fd();
+        assert_eq!(wait_for(fd, || status.changed()), Some(true));
+    }
+
+    /// A bus that fails on one address doesn't stop the next being tried.
+    #[test]
+    fn a_failing_address_moves_on_to_the_next() {
+        use crate::dbus::tests::fake_bus;
+        let dead = fake_bus("status-dead", Duration::ZERO, vec![], true);
+        let answers = vec![reply(4, false), reply(5, true)];
+        let live = fake_bus("status-live", Duration::ZERO, answers, false);
+        let (_, on) = Status::connect_at(vec![dead, live]).expect("the second address");
+        assert!(on);
+    }
+
     /// Either property on is on; both replies are needed first.
     #[test]
     fn either_property_turns_it_on() {
@@ -296,6 +395,7 @@ mod tests {
             let mut s = Status {
                 bus: Bus::over(a),
                 pending: Some((4, false)),
+                again: false,
             };
             let one = parse(&reply(3, first)).unwrap().unwrap().0;
             assert_eq!(s.handle(one).unwrap(), None);

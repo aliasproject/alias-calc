@@ -1,9 +1,9 @@
 /* Generated from design/tokens.json by design/build (design-gen 2.1.0) — don't edit. */
-/* The website reads the generated CSS, dark in both appearances: the light theme is the app's only. The app reads the same values from src/tokens.rs. */
+/* The light theme is aliasOS default with background and foreground swapped (Palette::light, src/ui.rs), for a desktop that prefers light and has no aliasOS or Omarchy theme. The website reads the generated CSS, dark in both appearances: the light theme is the app's only. The app reads the same values from src/tokens.rs. */
 
 :root {
   /* Colours: aliasOS default (built-in, dark). */
-  /* Theme input. The window's ground, and the website's page. Read from background in colors.toml; this is the built-in fallback (Palette::default, src/ui.rs). */
+  /* Theme input. The window's ground, and the website's page. Read from background in colors.toml; these values are the built-in palettes (Palette::default and Palette::light, src/ui.rs). */
   --background: #131a1f;
   /* Theme input, made readable on background, key and key-held. The result, digits and the focus ring in the app; headings and body text on the website. */
   --foreground: #d8dde0;

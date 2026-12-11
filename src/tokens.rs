@@ -6,7 +6,7 @@
 
 /// The aliasOS default (built-in, dark) theme's colours.
 pub mod aliasos {
-    /// Theme input. The window's ground, and the website's page. Read from background in colors.toml; this is the built-in fallback (Palette::default, src/ui.rs).
+    /// Theme input. The window's ground, and the website's page. Read from background in colors.toml; these values are the built-in palettes (Palette::default and Palette::light, src/ui.rs).
     pub const BACKGROUND: u32 = 0x131A1F;
 
     /// Theme input, made readable on background, key and key-held. The result, digits and the focus ring in the app; headings and body text on the website.
@@ -49,9 +49,9 @@ pub mod aliasos {
     pub const ICON_GLYPH: u32 = 0xF4F4F2;
 }
 
-/// The Built-in light: aliasOS default with background and foreground swapped (Palette::light, src/ui.rs), for a desktop that prefers light and has no aliasOS or Omarchy theme. The app only; the website stays dark. theme's colours.
+/// The built-in light theme's colours.
 pub mod light {
-    /// Theme input. The window's ground, and the website's page. Read from background in colors.toml; this is the built-in fallback (Palette::default, src/ui.rs).
+    /// Theme input. The window's ground, and the website's page. Read from background in colors.toml; these values are the built-in palettes (Palette::default and Palette::light, src/ui.rs).
     pub const BACKGROUND: u32 = 0xD8DDE0;
 
     /// Theme input, made readable on background, key and key-held. The result, digits and the focus ring in the app; headings and body text on the website.

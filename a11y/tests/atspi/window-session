@@ -2,10 +2,13 @@
 # The window check, run by `window` inside `isolate`: a headless weston,
 # the calculator on it with ALIAS_CALC_A11Y=1, then window.py.
 #
-#   isolate a11y/tests/atspi/window-session BINARY TREE
+#   isolate a11y/tests/atspi/window-session BINARY TREE [late]
+#
+# With `late`, the calculator starts the default way while the private
+# bus says accessibility is off, and IsEnabled is turned on afterwards.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-bin=$1 tree=$2
+bin=$1 tree=$2 late=${3:-}
 pids=()
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -20,12 +23,38 @@ for _ in $(seq 200); do [[ -S $XDG_RUNTIME_DIR/wayland-test ]] && break; sleep 0
 [[ -S $XDG_RUNTIME_DIR/wayland-test ]] ||
   { echo "FAIL: weston didn't start" >&2; cat "$XDG_RUNTIME_DIR/weston.log" >&2; exit 1; }
 
-WAYLAND_DISPLAY=wayland-test ALIAS_CALC_A11Y=1 "$bin" >"$XDG_RUNTIME_DIR/app.log" 2>&1 &
+log=$XDG_RUNTIME_DIR/app.log
+if [[ $late ]]; then
+  WAYLAND_DISPLAY=wayland-test ALIAS_CALC_TRACE=1 "$bin" >"$log" 2>&1 &
+else
+  WAYLAND_DISPLAY=wayland-test ALIAS_CALC_A11Y=1 "$bin" >"$log" 2>&1 &
+fi
 pids+=($!)
 app=$!
 
 status=0
-python3 -I "$here/window.py" "$tree" || status=$?
+if [[ $late ]]; then
+  for _ in $(seq 100); do grep -q "watching the session bus" "$log" && break; sleep 0.05; done
+  sleep 0.5
+  if ! grep -q "watching the session bus" "$log"; then
+    echo "FAIL: with accessibility off, the calculator isn't watching for it" >&2; status=1
+  elif grep -q "screen reader bridge started" "$log"; then
+    echo "FAIL: the screen reader library loaded with accessibility off" >&2; status=1
+  else
+    echo "ok: accessibility off: watching, library not loaded"
+    python3 -I -c '
+from gi.repository import Gio, GLib
+Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+    "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
+    GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))),
+    None, Gio.DBusCallFlags.NONE, 2000, None)' || status=$?
+    for _ in $(seq 100); do grep -q "screen reader bridge started" "$log" && break; sleep 0.05; done
+    grep -q "screen reader bridge started" "$log" ||
+      { echo "FAIL: IsEnabled turned on, but the library didn't load" >&2; status=1; }
+    ((status)) || echo "ok: IsEnabled on: the library loaded"
+  fi
+fi
+((status)) || python3 -I "$here/window.py" "$tree" || status=$?
 if ((status)); then
   echo "--- alias-calc:" >&2
   cat "$XDG_RUNTIME_DIR/app.log" >&2

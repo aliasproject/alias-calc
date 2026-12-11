@@ -583,6 +583,9 @@ mod budget {
         let each = start.elapsed() / 20;
         println!("screen reader check: {each:?}");
         // It runs after the first frame, before the first input is read.
+        // This is the check against whatever bus there is (none in CI);
+        // a bus that never answers is held to `status::TIMEOUT` by
+        // status::tests::a_slow_bus_is_off_for_now_then_heard.
         assert!(each.as_millis() < 5, "{each:?}");
     }
 }

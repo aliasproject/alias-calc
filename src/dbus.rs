@@ -36,17 +36,27 @@ pub struct Message {
     pub body: Vec<u8>,
 }
 
+/// A read that ran out of time (before `watch`) or found nothing waiting
+/// (after): no answer yet, rather than a broken connection.
+pub fn not_yet(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    )
+}
+
 fn bad() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "unexpected D-Bus data")
 }
 
 impl Bus {
-    /// Connects to the session bus and authenticates, all within
-    /// `timeout`, which also bounds every read until `watch`.
-    pub fn open(timeout: Duration) -> io::Result<Bus> {
+    /// Connects to the first of `addresses` (usually `addresses()`) that
+    /// connects and authenticates, all within `timeout`, which also bounds
+    /// every read until `watch`.
+    pub fn open_at(addresses: Vec<SocketAddr>, timeout: Duration) -> io::Result<Bus> {
         let deadline = Instant::now() + timeout;
         let mut last = io::Error::from(io::ErrorKind::NotFound);
-        for addr in addresses() {
+        for addr in addresses {
             let stream = match UnixStream::connect_addr(&addr) {
                 Ok(s) => s,
                 Err(e) => {
@@ -61,8 +71,10 @@ impl Bus {
                 buf: Vec::new(),
                 deadline: Some(deadline),
             };
-            bus.auth()?;
-            return Ok(bus);
+            match bus.auth() {
+                Ok(()) => return Ok(bus),
+                Err(e) => last = e,
+            }
         }
         Err(last)
     }
@@ -108,6 +120,7 @@ impl Bus {
     /// whole message is waiting. For use with `fd` in a poll loop.
     pub fn watch(&mut self) -> io::Result<()> {
         self.deadline = None;
+        self.stream.set_read_timeout(None)?;
         self.stream.set_nonblocking(true)
     }
 
@@ -219,7 +232,7 @@ impl Bus {
 
 /// The session bus's sockets, in order: DBUS_SESSION_BUS_ADDRESS's unix
 /// entries, then $XDG_RUNTIME_DIR/bus.
-fn addresses() -> Vec<SocketAddr> {
+pub fn addresses() -> Vec<SocketAddr> {
     let mut out = Vec::new();
     if let Some(all) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") {
         for entry in all.as_bytes().split(|&b| b == b';') {
@@ -403,6 +416,85 @@ pub mod tests {
         pad(&mut m, 8);
         m.extend(body);
         m
+    }
+
+    /// An ERROR in answer to `serial`.
+    pub fn error(serial: u32) -> Vec<u8> {
+        let mut m = reply_with(serial, b"", &[]);
+        m[1] = 3;
+        m
+    }
+
+    /// A signal with no body, as the change matches send.
+    pub fn signal() -> Vec<u8> {
+        let mut m = vec![b'l', SIGNAL, 1, 1];
+        m.extend(0u32.to_le_bytes());
+        m.extend(7u32.to_le_bytes());
+        m.extend(0u32.to_le_bytes());
+        m
+    }
+
+    /// A stand-in bus on a fresh socket: it authenticates, then after
+    /// `delay` sends `answers`. With `hang_up` it closes at once instead.
+    pub fn fake_bus(
+        name: &str,
+        delay: Duration,
+        answers: Vec<Vec<u8>>,
+        hang_up: bool,
+    ) -> SocketAddr {
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!(
+            "alias-calc-test-{}-{name}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let addr = SocketAddr::from_pathname(&path).unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let _ = std::fs::remove_file(&path);
+            if hang_up {
+                return;
+            }
+            let mut seen = Vec::new();
+            let mut byte = [0u8];
+            while !seen.ends_with(b"\r\n") {
+                c.read_exact(&mut byte).unwrap();
+                seen.push(byte[0]);
+            }
+            c.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")
+                .unwrap();
+            std::thread::sleep(delay);
+            for answer in answers {
+                c.write_all(&answer).unwrap();
+            }
+            // Hold the connection open, as a bus does.
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        addr
+    }
+
+    /// Waits up to 1 s for `fd` to poll readable and `changed` to answer.
+    pub fn wait_for<T>(
+        fd: std::os::fd::RawFd,
+        mut changed: impl FnMut() -> io::Result<Option<T>>,
+    ) -> Option<T> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            // SAFETY: the caller's connection stays open throughout.
+            let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+            let mut fds = [PollFd::from_borrowed_fd(fd, PollFlags::IN)];
+            let wait = Timespec {
+                tv_sec: 0,
+                tv_nsec: 100_000_000,
+            };
+            poll(&mut fds, Some(&wait)).unwrap();
+            if let Some(v) = changed().unwrap() {
+                return Some(v);
+            }
+        }
+        None
     }
 
     /// A METHOD_RETURN to `serial` whose body is v(b on).

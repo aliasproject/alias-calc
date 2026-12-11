@@ -100,7 +100,6 @@ const NOTICE_TIME: Duration = motion::NOTICE_TIME;
 /// The left mouse button (linux/input-event-codes.h BTN_LEFT).
 const BTN_LEFT: u32 = 0x110;
 
-/// `size` grown by the text scale (never shrunk below it).
 /// The built-in palette the desktop asks for: light, or dark otherwise.
 fn built_in(desktop: Settings) -> Palette {
     if desktop.light == Some(true) {
@@ -117,6 +116,7 @@ fn text_scale(desktop: Settings) -> f32 {
         .unwrap_or(1.0)
 }
 
+/// `size` grown by the text scale (never shrunk below it).
 fn scaled((w, h): (u32, u32), text_scale: f32) -> (u32, u32) {
     let k = text_scale.max(1.0);
     ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32)
@@ -775,11 +775,13 @@ impl App {
     /// Reads the theme again. A theme that can't be read keeps the colors
     /// already showing rather than flashing the built-in ones.
     fn reload_theme(&mut self) {
-        // Without a theme, the desktop's choice, while it's being watched.
+        // Without a theme, the desktop's choice, while it's being watched;
+        // but only in place of a built-in palette, so a theme caught
+        // half-written keeps its colors showing.
+        let showing_built_in =
+            self.palette == Palette::default() || self.palette == Palette::light();
         let Some(palette) = theme::load().or_else(|| {
-            self.desktop
-                .as_ref()
-                .map(|_| built_in(self.desktop_settings))
+            (self.desktop.is_some() && showing_built_in).then(|| built_in(self.desktop_settings))
         }) else {
             return;
         };

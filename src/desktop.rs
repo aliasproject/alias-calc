@@ -17,6 +17,7 @@
 
 use std::io;
 use std::os::fd::BorrowedFd;
+use std::os::unix::net::SocketAddr;
 use std::time::Duration;
 
 use crate::dbus::{self, Bus, Message, RETURN, SIGNAL, Value};
@@ -58,6 +59,7 @@ pub struct Settings {
 impl Settings {
     fn set(&mut self, read: usize, value: Option<Value>) {
         match (read, value) {
+            (0, Some(Value::U32(0))) => self.light = None,
             (0, Some(Value::U32(1))) => self.light = Some(false),
             (0, Some(Value::U32(2))) => self.light = Some(true),
             (1, Some(Value::F64(f))) if f.is_finite() && f > 0.0 => {
@@ -73,17 +75,30 @@ pub struct Desktop {
     bus: Bus,
     /// The Reads in flight: the serial of the first, and what's come back.
     pending: Option<(u32, Settings)>,
+    /// A signal came while Reads were in flight: read again once they're in.
+    again: bool,
+    /// The settings last answered. A Read that fails (the portal stopping)
+    /// or answers something odd keeps its value from here.
+    known: Settings,
 }
 
 impl Desktop {
     /// Connects, reads both settings, and waits up to `TIMEOUT` for the
-    /// answers: the connection (to keep watching) and the settings. None
-    /// when there's no session bus or it doesn't answer in time.
+    /// answers: the connection (to keep watching) and the settings. A
+    /// portal that hasn't answered by then reads as no settings for now,
+    /// and its answer comes through `changed`. None when there's no
+    /// session bus.
     pub fn connect() -> Option<(Desktop, Settings)> {
+        Desktop::connect_at(dbus::addresses())
+    }
+
+    fn connect_at(addresses: Vec<SocketAddr>) -> Option<(Desktop, Settings)> {
         let run = || -> io::Result<(Desktop, Settings)> {
             let mut desktop = Desktop {
-                bus: Bus::open(TIMEOUT)?,
+                bus: Bus::open_at(addresses, TIMEOUT)?,
                 pending: None,
+                again: false,
+                known: Settings::default(),
             };
             let mut out = Vec::new();
             desktop.bus.hello(&mut out);
@@ -92,13 +107,24 @@ impl Desktop {
             }
             desktop.ask(&mut out);
             desktop.bus.send(&out)?;
-            let settings = loop {
-                let msg = desktop.bus.next()?;
-                if let Some(settings) = desktop.handle(msg)? {
-                    break settings;
+            let mut settings = loop {
+                match desktop.bus.next() {
+                    Ok(msg) => {
+                        if let Some(settings) = desktop.handle(msg)? {
+                            break settings;
+                        }
+                    }
+                    // Slow: the defaults for now, and keep watching.
+                    Err(e) if dbus::not_yet(&e) => break Settings::default(),
+                    Err(e) => return Err(e),
                 }
             };
             desktop.bus.watch()?;
+            // An answer or change may already be read in: the fd won't
+            // poll readable for it again.
+            if let Some(now) = desktop.changed()? {
+                settings = now;
+            }
             Ok((desktop, settings))
         };
         run().ok()
@@ -131,9 +157,9 @@ impl Desktop {
     fn handle(&mut self, msg: Message) -> io::Result<Option<Settings>> {
         if msg.kind == SIGNAL {
             if self.pending.is_none() {
-                let mut out = Vec::new();
-                self.ask(&mut out);
-                self.bus.send(&out)?;
+                self.send_ask()?;
+            } else {
+                self.again = true;
             }
             return Ok(None);
         }
@@ -148,6 +174,13 @@ impl Desktop {
                 }
                 if s == last {
                     self.pending = None;
+                    self.known = settings;
+                    if self.again {
+                        // These answers may be from before the change.
+                        self.again = false;
+                        self.send_ask()?;
+                        return Ok(None);
+                    }
                     return Ok(Some(settings));
                 }
                 self.pending = Some((first, settings));
@@ -168,7 +201,13 @@ impl Desktop {
             self.bus
                 .call(out, PORTAL, PATH, SETTINGS, "Read", "ss", &body);
         }
-        self.pending = Some((first, Settings::default()));
+        self.pending = Some((first, self.known));
+    }
+
+    fn send_ask(&mut self) -> io::Result<()> {
+        let mut out = Vec::new();
+        self.ask(&mut out);
+        self.bus.send(&out)
     }
 }
 
@@ -180,17 +219,103 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     /// A Read reply: v(v(u n)).
-    fn scheme(serial: u32, n: u32) -> Message {
+    fn scheme_bytes(serial: u32, n: u32) -> Vec<u8> {
         let mut body = vec![1, b'v', 0, 1, b'u', 0, 0, 0];
         body.extend(n.to_le_bytes());
-        parse(&reply_with(serial, b"v", &body)).unwrap().unwrap().0
+        reply_with(serial, b"v", &body)
     }
 
     /// A Read reply: v(v(d f)).
-    fn scale(serial: u32, f: f64) -> Message {
+    fn scale_bytes(serial: u32, f: f64) -> Vec<u8> {
         let mut body = vec![1, b'v', 0, 1, b'd', 0, 0, 0];
         body.extend(f.to_le_bytes());
-        parse(&reply_with(serial, b"v", &body)).unwrap().unwrap().0
+        reply_with(serial, b"v", &body)
+    }
+
+    fn scheme(serial: u32, n: u32) -> Message {
+        message(&scheme_bytes(serial, n))
+    }
+
+    fn scale(serial: u32, f: f64) -> Message {
+        message(&scale_bytes(serial, f))
+    }
+
+    fn message(bytes: &[u8]) -> Message {
+        parse(bytes).unwrap().unwrap().0
+    }
+
+    fn watching(known: Settings) -> Desktop {
+        let (a, b) = UnixStream::pair().unwrap();
+        // The other end stays open, so asking doesn't fail.
+        std::mem::forget(b);
+        Desktop {
+            bus: Bus::over(a),
+            pending: None,
+            again: false,
+            known,
+        }
+    }
+
+    const LIGHT_LARGE: Settings = Settings {
+        light: Some(true),
+        text_scale: Some(1.5),
+    };
+
+    /// The portal stopping answers every Read with an error: what it said
+    /// before still holds, so a light, large-text window doesn't flip.
+    #[test]
+    fn a_failed_read_keeps_what_was_said() {
+        use crate::dbus::tests::error;
+        let mut d = watching(LIGHT_LARGE);
+        d.send_ask().unwrap();
+        let (first, _) = d.pending.unwrap();
+        assert_eq!(d.handle(message(&error(first))).unwrap(), None);
+        let s = d.handle(message(&error(first + 1))).unwrap();
+        assert_eq!(s, Some(LIGHT_LARGE));
+    }
+
+    /// "No preference" is an answer: back to the dark default.
+    #[test]
+    fn no_preference_clears_light() {
+        let mut d = watching(LIGHT_LARGE);
+        d.send_ask().unwrap();
+        let (first, _) = d.pending.unwrap();
+        d.handle(scheme(first, 0)).unwrap();
+        let s = d.handle(scale(first + 1, 1.5)).unwrap().unwrap();
+        assert_eq!(s.light, None);
+    }
+
+    /// A change while the Reads are out reads again once they're in.
+    #[test]
+    fn a_change_while_reading_reads_again() {
+        use crate::dbus::tests::signal;
+        let mut d = watching(Settings::default());
+        d.send_ask().unwrap();
+        let (first, _) = d.pending.unwrap();
+        assert_eq!(d.handle(message(&signal())).unwrap(), None);
+        d.handle(scheme(first, 1)).unwrap();
+        assert_eq!(d.handle(scale(first + 1, 1.0)).unwrap(), None, "stale");
+        let (again, _) = d.pending.expect("read again");
+        assert_eq!(again, first + 2);
+    }
+
+    /// A portal slower than `TIMEOUT` holds up the window no longer than
+    /// that, and is still followed. Its Reads are serials 5 and 6, after
+    /// Hello and three AddMatches.
+    #[test]
+    fn a_slow_portal_is_followed_when_it_answers() {
+        use crate::dbus::tests::{fake_bus, wait_for};
+        use std::os::fd::AsRawFd;
+        use std::time::Instant;
+        let answers = vec![scheme_bytes(5, 2), scale_bytes(6, 1.5)];
+        let addr = fake_bus("desktop-slow", TIMEOUT * 3, answers, false);
+        let start = Instant::now();
+        let (mut desktop, now) = Desktop::connect_at(vec![addr]).expect("connected");
+        let took = start.elapsed();
+        assert_eq!(now, Settings::default());
+        assert!(took < TIMEOUT + Duration::from_millis(30), "{took:?}");
+        let fd = desktop.fd().as_raw_fd();
+        assert_eq!(wait_for(fd, || desktop.changed()), Some(LIGHT_LARGE));
     }
 
     #[test]
@@ -200,6 +325,8 @@ mod tests {
             let mut d = Desktop {
                 bus: Bus::over(a),
                 pending: Some((3, Settings::default())),
+                again: false,
+                known: Settings::default(),
             };
             assert_eq!(d.handle(scheme(3, n)).unwrap(), None);
             let s = d.handle(scale(4, 1.25)).unwrap().unwrap();
@@ -369,6 +496,8 @@ mod tests {
         let mut d = Desktop {
             bus: Bus::over(a),
             pending: Some((3, Settings::default())),
+            again: false,
+            known: Settings::default(),
         };
         // A text scale that isn't a positive number, and a wrong type.
         assert_eq!(d.handle(scale(3, 2.0)).unwrap(), None);
