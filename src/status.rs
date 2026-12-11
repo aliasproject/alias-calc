@@ -473,6 +473,21 @@ fn variant_bool(body: &[u8]) -> Option<bool> {
 mod tests {
     use super::*;
 
+    /// Whether this is a11y/tests/atspi/isolate's private session: its
+    /// scratch XDG_RUNTIME_DIR (/tmp/alias-calc-atspi.*), holding the file
+    /// its stand-in org.a11y.Bus makes once it's up. A desktop session has
+    /// neither, so no exported variable can pass for one.
+    pub fn isolated() -> bool {
+        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+            return false;
+        };
+        let Ok(dir) = std::fs::canonicalize(dir) else {
+            return false;
+        };
+        dir.to_string_lossy().starts_with("/tmp/alias-calc-atspi.")
+            && dir.join("a11y-bus-ready").exists()
+    }
+
     /// A METHOD_RETURN to `serial` whose body is v(b on).
     fn reply(serial: u32, on: bool) -> Vec<u8> {
         let body = [1, b'b', 0, 0, on as u8, 0, 0, 0];
@@ -519,10 +534,7 @@ mod tests {
         // It changes the session bus's services: only ever inside its
         // script's isolated session, never the desktop's.
         assert!(
-            std::env::var_os("ALIAS_CALC_TEST_BUS_PY").is_some()
-                && !std::env::var("XDG_RUNTIME_DIR")
-                    .unwrap_or_default()
-                    .starts_with("/run/user/"),
+            isolated(),
             "run this through its script (isolated), never on the desktop's session"
         );
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
