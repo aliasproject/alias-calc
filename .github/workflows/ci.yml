@@ -4,7 +4,8 @@
 # runs in an Ubuntu container where it is root and can apt-install what it
 # needs.
 #
-# No test opens a window.
+# The check job opens no window; the atspi job runs the app on a headless
+# weston, never a desktop.
 name: CI
 
 on:

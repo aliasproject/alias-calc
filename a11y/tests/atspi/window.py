@@ -71,17 +71,33 @@ def dump(node):
     }
 
 
-window = wait_for("the Calculator window on the accessibility bus", find_window)
-nodes = wait_for(
-    "the keypad",
-    lambda: (lambda n: n if sum(c.get_role() == BUTTON for c in n) >= 20 else None)(
-        [window.get_child_at_index(i) for i in range(window.get_child_count())]
-    ),
-)
-tree = dump(window)
-if len(sys.argv) > 1 and sys.argv[1]:
-    with open(sys.argv[1], "w", encoding="utf-8") as out:
-        json.dump(tree, out, indent=2, ensure_ascii=False)
+def write_tree(node):
+    if len(sys.argv) > 1 and sys.argv[1]:
+        with open(sys.argv[1], "w", encoding="utf-8") as out:
+            json.dump(dump(node), out, indent=2, ensure_ascii=False)
+
+
+def write_desktop():
+    """On a failure before the keypad: whatever is on the bus, to look at."""
+    desktop = Atspi.get_desktop(0)
+    write_tree(desktop)
+
+
+try:
+    window = wait_for("the Calculator window on the accessibility bus", find_window)
+except SystemExit:
+    write_desktop()
+    raise
+try:
+    nodes = wait_for(
+        "the keypad",
+        lambda: (lambda n: n if sum(c.get_role() == BUTTON for c in n) >= 20 else None)(
+            [window.get_child_at_index(i) for i in range(window.get_child_count())]
+        ),
+    )
+finally:
+    # Written even when the keypad never appears, when it's most needed.
+    write_tree(window)
 
 buttons = [n for n in nodes if n.get_role() == BUTTON]
 labels = [n for n in nodes if n.get_role() == Atspi.Role.LABEL]
@@ -112,6 +128,14 @@ def press(*keys):
 press("1", "Plus", "2", "Equals")
 wait_for("the result 3", lambda: result.get_name() == "3")
 print("ok: 1 Plus 2 Equals reads 3")
+
+# Power has no key on the keypad: only the tree (and ^ on the keyboard).
+# Copy and Paste need a compositor input serial and a clipboard, which a
+# headless weston with no seat doesn't give, so they're pressed only by
+# the library check.
+press("2", "Power", "3", "Equals")
+wait_for("the result 8", lambda: result.get_name() == "8")
+print("ok: 2 Power 3 Equals reads 8")
 
 press("1", "Divided by", "0", "Equals")
 wait_for("an error", lambda: result.get_name() == "Error" and result.get_description() == "Error")
