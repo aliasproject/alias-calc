@@ -3,5 +3,5 @@
 # libdecor with GTK, so its GTK plugin (GNOME's look) is the one used.
 FROM archlinux:latest
 RUN pacman -Syu --noconfirm --needed weston mutter sway libdecor gtk3 mesa dbus \
-      libxkbcommon ttf-dejavu python grim \
+      libxkbcommon ttf-dejavu python grim at-spi2-core python-gobject \
     && rm -rf /var/cache/pacman/pkg/*

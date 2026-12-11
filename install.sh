@@ -99,8 +99,8 @@ install_() {
     lib=${LIB:-}
     frame=${FRAME:-}
     # Both or neither: a build would replace a LIB given on its own.
-    if [ -n "$lib" ] && [ -z "$bin" ]; then
-        say "install.sh: set BIN with LIB (or neither, to build both)" >&2
+    if { [ -n "$lib" ] || [ -n "$frame" ]; } && [ -z "$bin" ]; then
+        say "install.sh: set BIN with LIB and FRAME (or none, to build them)" >&2
         exit 1
     fi
     if [ -z "$bin" ]; then
@@ -118,12 +118,13 @@ install_() {
             --message-format=json-render-diagnostics &&
             cargo build --profile release-a11y --locked -p alias-calc-a11y \
                 --message-format=json-render-diagnostics)
+        # Optional: if it doesn't build, install the rest without it.
         helper_built=$(cd "$here" && cargo build --release --locked -p alias-calc \
             --features libdecor --target-dir "${CARGO_TARGET_DIR:-$here/target}/libdecor" \
-            --message-format=json-render-diagnostics)
+            --message-format=json-render-diagnostics) || helper_built=
         bin=$(printf '%s\n' "$built" | sed -n 's/.*"executable":"\([^"]*\/alias-calc\)".*/\1/p' | tail -n 1)
         frame=$(printf '%s\n' "$helper_built" | sed -n 's/.*"executable":"\([^"]*\/alias-calc\)".*/\1/p' | tail -n 1)
-        [ -n "$frame" ] || { say "install.sh: cargo didn't report a built $helper" >&2; exit 1; }
+        [ -n "$frame" ] || say "install.sh: the frame helper didn't build; installing without it" >&2
         lib=$(printf '%s\n' "$built" | grep -o "\"[^\"]*/$library\"" | tr -d '"' | tail -n 1)
         [ -n "$bin" ] || { say "install.sh: cargo didn't report a built alias-calc" >&2; exit 1; }
     fi

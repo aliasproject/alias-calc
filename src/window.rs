@@ -117,6 +117,9 @@ type Toplevel = crate::frame::Toplevel;
 const SCALE_DENOMINATOR: u32 = 120;
 
 pub fn run() -> Result<(), Box<dyn Error>> {
+    // Connecting takes WAYLAND_SOCKET out of the environment.
+    #[cfg(not(feature = "libdecor"))]
+    let given_socket = std::env::var_os("WAYLAND_SOCKET").is_some();
     let conn = Connection::connect_to_env()?;
     trace::mark("connected");
     let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
@@ -126,7 +129,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // takes over, if it's installed. It doesn't come back unless it can't.
     #[cfg(not(feature = "libdecor"))]
     if !crate::handoff::compositor_draws_frames(&globals) {
-        crate::handoff::run_helper();
+        crate::handoff::run_helper(given_socket);
     }
 
     let compositor = CompositorState::bind(&globals, &qh)?;

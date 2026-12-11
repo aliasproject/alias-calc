@@ -19,7 +19,7 @@ sleep 1
 export WAYLAND_DISPLAY=wayland-1
 
 # The app as installed: the helper beside the binary.
-mkdir -p /tmp/app && cp /w/alias-calc /w/alias-calc-libdecor /tmp/app/
+mkdir -p /tmp/app && cp /w/alias-calc /w/alias-calc-libdecor /w/libalias_calc_a11y.so /tmp/app/
 WAYLAND_DEBUG=1 ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/app.log 2>&1 & app=$!
 sleep 2
 grep "\[trace\]" /tmp/app.log | grep -E "frame|running|globals|configured" | head -8
@@ -35,6 +35,19 @@ if [ $comp = sway ]; then
 fi
 kill $app 2>/dev/null; wait $app 2>/dev/null
 
+# What a screen reader sees: the app's tree on this container's own
+# accessibility bus, and whether the frame's buttons are in it.
+# The accessibility bus first (this container's own), as a desktop has
+# it before any app starts.
+/usr/lib/at-spi-bus-launcher --launch-immediately >/dev/null 2>&1 &
+sleep 1
+python3 -I /w/atspi.py --enable
+ALIAS_CALC_A11Y=1 ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/a11y.log 2>&1 & app=$!
+sleep 1
+grep -o "screen reader bridge started" /tmp/a11y.log | head -1
+python3 -I /w/atspi.py
+kill $app 2>/dev/null; wait $app 2>/dev/null
+
 # Without the helper installed: no frame, and the window still opens.
 mkdir -p /tmp/bare && cp /w/alias-calc /tmp/bare/
 ALIAS_CALC_TRACE=1 /tmp/bare/alias-calc >/tmp/bare.log 2>&1 & app=$!
@@ -42,20 +55,36 @@ sleep 1
 echo "no helper: $(grep -oE "no frame: [^$]*" /tmp/bare.log | head -1); drew: $(grep -c "frame committed" /tmp/bare.log)"
 kill $app 2>/dev/null; wait $app 2>/dev/null
 
+# The helper's own event paths, driven through sway's IPC: libdecor hands
+# sway's configure and close to the helper's callbacks (src/frame.rs) even
+# where the compositor draws the frame. A resize must reach a new frame
+# at that size, and a close must end the app.
+if [ $comp = sway ]; then
+  export SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)
+  ALIAS_CALC_TRACE=1 /tmp/app/alias-calc-libdecor >/tmp/helper.log 2>&1 & app=$!
+  sleep 1.5
+  swaymsg -q '[app_id="com.aliasproject.calc"] floating enable, border none, resize set 400 600'
+  sleep 1
+  echo "helper resize: $(grep -c 'frame committed (400x600 px)' /tmp/helper.log) frame(s) at 400x600"
+  swaymsg -q '[app_id="com.aliasproject.calc"] kill'
+  for _ in $(seq 20); do kill -0 $app 2>/dev/null || break; sleep 0.1; done
+  kill -0 $app 2>/dev/null && { echo "helper close: still running"; kill $app; } || echo "helper close: exited"
+  wait $app 2>/dev/null
+fi
+
 # With ALIAS_CALC_LIBDECOR=0: no helper, as before.
 ALIAS_CALC_LIBDECOR=0 ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/off.log 2>&1 & app=$!
 sleep 1
 echo "ALIAS_CALC_LIBDECOR=0: $(grep -oE 'no frame: [^$]*|running alias-calc-libdecor' /tmp/off.log | head -1)"
 kill $app 2>/dev/null; wait $app 2>/dev/null
 
-# The same with only libdecor's cairo plugin (no GTK), for comparison.
+# The same with libdecor's own choice (GTK), for comparison.
 if [ $comp = weston ]; then
-  mkdir -p /tmp/cairo && ln -sf /usr/lib/libdecor/plugins-1/libdecor-cairo.so /tmp/cairo/
-  LIBDECOR_PLUGIN_DIR=/tmp/cairo /tmp/app/alias-calc >/dev/null 2>&1 & app=$!
+  LIBDECOR_PLUGIN_DIR=/usr/lib/libdecor/plugins-1 /tmp/app/alias-calc >/dev/null 2>&1 & app=$!
   sleep 2; rm -f /tmp/wayland-screenshot-*.png
   (cd /tmp && timeout 5 weston-screenshooter >/dev/null 2>&1)
   shot=$(ls /tmp/wayland-screenshot-*.png 2>/dev/null | head -1)
-  [ -n "$shot" ] && cp "$shot" /out/weston-cairo.png && echo "cairo screenshot saved"
+  [ -n "$shot" ] && cp "$shot" /out/weston-gtk.png && echo "GTK screenshot saved"
   kill $app 2>/dev/null; wait $app 2>/dev/null
 fi
 

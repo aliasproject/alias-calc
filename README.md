@@ -57,8 +57,10 @@ GNOME's compositor doesn't draw window frames, so there a plain Wayland window h
 
 - **Optional:** libdecor is loaded only when the helper runs. Without libdecor, or without the helper, the window opens with no frame, as before.
 - **Turn it off:** set `ALIAS_CALC_LIBDECOR=0`.
-- **Cost:** see the ALI-2346 PR. In short, startup and memory are unchanged where the compositor draws frames. Where it doesn't, the frame adds libdecor's start-up, most of it its GTK plugin.
-- **Check it:** `tests/frame/run DIR` checks it on headless weston, mutter (GNOME's compositor) and sway, in throwaway containers. `DIR` holds `alias-calc` and `alias-calc-libdecor`. Add `--bench BASELINE` to time it.
+- **Which frame:** the helper points libdecor at its cairo plugin, which starts about four times faster than its GTK plugin and uses half the memory. To use libdecor's own choice (GTK, where it's installed) instead, set `LIBDECOR_PLUGIN_DIR` to libdecor's plugin directory, for example `/usr/lib/libdecor/plugins-1`.
+- **Cost:** see the ALI-2346 PR. In short, startup and memory are unchanged where the compositor draws frames. Where it doesn't, the frame adds libdecor's start-up.
+- **Accessibility:** libdecor's title bar buttons aren't in the AT-SPI tree, have no keyboard access, and are 32 × 24 px. The PR has the details.
+- **Check it:** `tests/frame/run DIR` checks it on headless weston, mutter (GNOME's compositor) and sway, in throwaway containers. `DIR` holds `alias-calc`, `alias-calc-libdecor` and `libalias_calc_a11y.so`. It also checks the AT-SPI tree, and the helper's resize and close on sway. Add `--bench BASELINE` to time it.
 
 ## Install
 

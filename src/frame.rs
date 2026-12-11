@@ -199,6 +199,50 @@ unsafe extern "C" fn on_commit(_: Ptr, data: Ptr) {
 
 unsafe extern "C" fn on_dismiss_popup(_: Ptr, _: *const c_char, _: Ptr) {}
 
+/// Where distributions put libdecor-0's plugins.
+const PLUGIN_DIRS: &[&str] = &[
+    "/usr/lib/libdecor/plugins-1",
+    "/usr/lib64/libdecor/plugins-1",
+    "/usr/lib/x86_64-linux-gnu/libdecor/plugins-1",
+    "/usr/lib/aarch64-linux-gnu/libdecor/plugins-1",
+];
+const CAIRO: &str = "libdecor-cairo.so";
+
+/// Points libdecor at its cairo plugin alone, unless LIBDECOR_PLUGIN_DIR
+/// is already set. libdecor otherwise picks its GTK plugin wherever GTK is
+/// installed (every GNOME system), which costs about four times the
+/// cairo plugin's startup and twice its memory (ALI-2346, PR #30). It
+/// reads one directory and loads every plugin in it, so a private one in
+/// XDG_RUNTIME_DIR holds a link to the cairo plugin only. If anything is
+/// missing, libdecor makes its usual choice.
+fn prefer_cairo() {
+    if std::env::var_os("LIBDECOR_PLUGIN_DIR").is_some() {
+        return;
+    }
+    let Some(plugin) = PLUGIN_DIRS
+        .iter()
+        .map(|dir| std::path::Path::new(dir).join(CAIRO))
+        .find(|path| path.exists())
+    else {
+        return;
+    };
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let dir = std::path::Path::new(&runtime).join("alias-calc-libdecor");
+    let link = dir.join(CAIRO);
+    let _ = std::fs::create_dir_all(&dir);
+    if std::fs::read_link(&link).ok().as_deref() != Some(plugin.as_path()) {
+        let _ = std::fs::remove_file(&link);
+        if std::os::unix::fs::symlink(&plugin, &link).is_err() {
+            return;
+        }
+    }
+    // SAFETY: the helper is single-threaded until the window is up, and
+    // nothing reads the environment concurrently here.
+    unsafe { std::env::set_var("LIBDECOR_PLUGIN_DIR", &dir) };
+}
+
 /// A frame drawn by libdecor around `surface`.
 pub struct Decor {
     api: &'static Api,
@@ -242,7 +286,7 @@ impl Toplevel {
             crate::trace::mark("frame: libdecor");
             return Toplevel::Decor(decor);
         }
-        crate::trace::mark("no frame: libdecor-0.so.0 didn't load");
+        crate::trace::mark("no frame: libdecor didn't load or start");
         let window = plain(surface);
         window.set_title(title.to_string_lossy());
         window.set_app_id(app_id.to_string_lossy());
@@ -300,6 +344,7 @@ impl Decor {
         min: (u32, u32),
         size: (u32, u32),
     ) -> Option<Decor> {
+        prefer_cairo();
         let api: &'static Api = Box::leak(Box::new(Api::load()?));
         let display = conn.backend().display_ptr() as Ptr;
         let surface_ptr = surface.id().as_ptr() as Ptr;

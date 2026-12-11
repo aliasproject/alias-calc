@@ -10,6 +10,7 @@
 //! The helper is optional. Without it, or with `ALIAS_CALC_LIBDECOR=0`, the
 //! window opens with no frame, as before.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use smithay_client_toolkit::reexports::client::globals::GlobalList;
@@ -25,9 +26,25 @@ pub fn compositor_draws_frames(globals: &GlobalList) -> bool {
     })
 }
 
-/// Whether `ALIAS_CALC_LIBDECOR` allows the helper: anything but `0`.
-fn allowed(value: Option<&std::ffi::OsStr>) -> bool {
-    value.is_none_or(|v| v != "0")
+/// Set on the helper's environment, so a hand-off never happens twice: if
+/// what's installed as the helper is a plain alias-calc (a stale copy, a
+/// wrong FRAME=), it opens frameless instead of exec'ing itself forever.
+const HANDED_OFF: &str = "ALIAS_CALC_HANDED_OFF";
+
+/// Why the helper can't take over, if it can't: `ALIAS_CALC_LIBDECOR=0`,
+/// an earlier hand-off, or a compositor-given socket (`WAYLAND_SOCKET`,
+/// which this process's connection has already taken, so the helper would
+/// have none).
+fn refused(libdecor: Option<&OsStr>, handed_off: bool, given_socket: bool) -> Option<&'static str> {
+    if libdecor.is_some_and(|v| v == "0") {
+        Some("no frame: ALIAS_CALC_LIBDECOR=0")
+    } else if handed_off {
+        Some("no frame: already handed off once")
+    } else if given_socket {
+        Some("no frame: started with WAYLAND_SOCKET")
+    } else {
+        None
+    }
 }
 
 /// Where the helper may be, in order: beside the binary (a build tree), in
@@ -49,13 +66,18 @@ fn candidates(exe: Option<&Path>) -> Vec<PathBuf> {
 }
 
 /// Replaces this process with the helper, with the same arguments and
-/// environment. Returns only when it can't: no helper, `ALIAS_CALC_LIBDECOR=0`,
-/// or the exec failed. The caller then carries on with no frame.
-pub fn run_helper() {
+/// environment. Returns only when it can't (see `refused`, no helper, or
+/// the exec failed); the caller then carries on with no frame.
+/// `given_socket`: whether WAYLAND_SOCKET was set before connecting.
+pub fn run_helper(given_socket: bool) {
     use std::os::unix::process::CommandExt;
 
-    if !allowed(std::env::var_os("ALIAS_CALC_LIBDECOR").as_deref()) {
-        crate::trace::mark("no frame: ALIAS_CALC_LIBDECOR=0");
+    if let Some(why) = refused(
+        std::env::var_os("ALIAS_CALC_LIBDECOR").as_deref(),
+        std::env::var_os(HANDED_OFF).is_some(),
+        given_socket,
+    ) {
+        crate::trace::mark(why);
         return;
     }
     let exe = std::env::current_exe().ok();
@@ -69,6 +91,7 @@ pub fn run_helper() {
     crate::trace::mark("no server-side frames: running alias-calc-libdecor");
     let err = std::process::Command::new(&helper)
         .arg0("alias-calc")
+        .env(HANDED_OFF, "1")
         .args(std::env::args_os().skip(1))
         .exec();
     eprintln!("alias-calc: couldn't run {}: {err}", helper.display());
@@ -95,10 +118,15 @@ mod tests {
 
     #[test]
     fn only_zero_turns_the_helper_off() {
-        use std::ffi::OsStr;
-        assert!(allowed(None));
-        assert!(allowed(Some(OsStr::new("1"))));
-        assert!(allowed(Some(OsStr::new(""))));
-        assert!(!allowed(Some(OsStr::new("0"))));
+        assert_eq!(refused(None, false, false), None);
+        assert_eq!(refused(Some(OsStr::new("1")), false, false), None);
+        assert_eq!(refused(Some(OsStr::new("")), false, false), None);
+        assert!(refused(Some(OsStr::new("0")), false, false).is_some());
+    }
+
+    #[test]
+    fn hands_off_once_and_never_without_its_socket() {
+        assert!(refused(None, true, false).is_some());
+        assert!(refused(None, false, true).is_some());
     }
 }

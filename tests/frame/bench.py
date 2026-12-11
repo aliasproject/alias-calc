@@ -2,8 +2,9 @@
 to the first "frame committed" trace line (the helper's, when it takes
 over), and resident memory 1 s in. 10 launches per case, median and range.
 Cases: the baseline binary (before the helper), alias-calc with the helper
-installed (libdecor picks its GTK plugin), the same limited to libdecor's
-cairo plugin, and alias-calc with ALIAS_CALC_LIBDECOR=0."""
+installed (which points libdecor at its cairo plugin), the same with
+libdecor's own choice (its GTK plugin, where GTK is installed), and
+alias-calc with ALIAS_CALC_LIBDECOR=0."""
 
 import os
 import shutil
@@ -39,13 +40,11 @@ def main():
     os.makedirs("/tmp/base", exist_ok=True)
     shutil.copy("/w/baseline", "/tmp/base/alias-calc")
     env = dict(os.environ, ALIAS_CALC_TRACE="1")
-    os.makedirs("/tmp/cairo", exist_ok=True)
-    if not os.path.exists("/tmp/cairo/libdecor-cairo.so"):
-        os.symlink("/usr/lib/libdecor/plugins-1/libdecor-cairo.so", "/tmp/cairo/libdecor-cairo.so")
     cases = [
         ("before (no helper)", ["/tmp/base/alias-calc"], env),
-        ("after, helper installed", ["/tmp/app/alias-calc"], env),
-        ("after, helper, cairo plugin only", ["/tmp/app/alias-calc"], dict(env, LIBDECOR_PLUGIN_DIR="/tmp/cairo")),
+        ("after, helper installed (cairo)", ["/tmp/app/alias-calc"], env),
+        ("after, helper, libdecor's choice (GTK)", ["/tmp/app/alias-calc"],
+         dict(env, LIBDECOR_PLUGIN_DIR="/usr/lib/libdecor/plugins-1")),
         ("after, ALIAS_CALC_LIBDECOR=0", ["/tmp/app/alias-calc"], dict(env, ALIAS_CALC_LIBDECOR="0")),
     ]
     for name, cmd, e in cases:

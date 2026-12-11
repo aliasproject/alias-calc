@@ -88,7 +88,7 @@ jobs:
             bash -n "a11y/tests/atspi/$script"
           done
           sh -n install.sh
-          bash -n tests/frame/run tests/frame/inside
+          for script in tests/frame/run tests/frame/inside; do bash -n "$script"; done
       # A staged install and uninstall of the release build, as the
       # PKGBUILD does it, and the installed desktop entry checked.
       - name: Install and uninstall
