@@ -623,12 +623,20 @@ pub fn hit_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window's opening and smallest sizes (window.rs's DEFAULT_SIZE and
+    /// MIN_SIZE), from the same tokens.
+    const DEFAULT: (f32, f32) = (tokens::size::WINDOW_WIDTH, tokens::size::WINDOW_HEIGHT);
+    const MIN: (f32, f32) = (
+        tokens::size::WINDOW_MIN_WIDTH,
+        tokens::size::WINDOW_MIN_HEIGHT,
+    );
     use std::time::Instant;
 
     #[test]
     fn hit_test_finds_the_corner_keys_and_misses_the_gaps() {
         let fonts = Fonts::load();
-        let (w, h) = (320.0, 480.0);
+        let (w, h) = DEFAULT;
         let layout = Layout::new(&fonts, w, h, 1.0);
         let (x, y, kw, kh) = layout.key_rect(0, 0);
         assert_eq!(
@@ -652,7 +660,7 @@ mod tests {
     #[test]
     fn every_drawn_pixel_of_a_key_hits_that_key() {
         let fonts = Fonts::load();
-        let (w, h) = (320.0, 480.0);
+        let (w, h) = DEFAULT;
         let layout = Layout::new(&fonts, w, h, 1.0);
         for scale in [1.0, 1.25, 1.5, 1.75] {
             for (row, col) in [(0, 0), (2, 1), (4, 3)] {
@@ -682,7 +690,7 @@ mod tests {
         // (exponent forms like -1.234567890123457e+19 are as long).
         let longest = "-9,999,999,999,999,999";
         for scale in [1.0, 1.5, 2.0] {
-            let max = (260.0 - 2.0 * PADDING) * scale;
+            let max = (MIN.0 - 2.0 * PADDING) * scale;
             let size = fonts.fit(
                 Face::Light,
                 DISPLAY_SIZE * scale,
@@ -743,12 +751,12 @@ mod tests {
             &mut fonts,
             &palette,
             &view,
-            (180.0, 480.0),
+            (180.0, DEFAULT.1),
             1.0,
         );
         // Nothing of the result may touch the left padding.
         let padding = PADDING as usize;
-        let display_rows = (PADDING as usize)..(480.0 * DISPLAY_SHARE) as usize;
+        let display_rows = (PADDING as usize)..(DEFAULT.1 * DISPLAY_SHARE) as usize;
         let bg = palette.background;
         for y in display_rows {
             for x in 0..padding {
@@ -762,7 +770,7 @@ mod tests {
     fn a_notice_replaces_the_expression_in_its_own_colour() {
         let mut fonts = Fonts::load();
         let palette = Palette::default();
-        let (w, h) = (320usize, 480usize);
+        let (w, h) = (DEFAULT.0 as usize, DEFAULT.1 as usize);
         let draw_with = |fonts: &mut Fonts, notice| {
             let mut bytes = vec![0; w * h * 4];
             let view = View {
@@ -778,7 +786,7 @@ mod tests {
                 fonts,
                 &palette,
                 &view,
-                (320.0, 480.0),
+                DEFAULT,
                 1.0,
             );
             bytes
@@ -804,7 +812,7 @@ mod tests {
     #[test]
     fn keypad_fits_inside_the_window() {
         let fonts = Fonts::load();
-        for (w, h) in [(260.0, 400.0), (320.0, 480.0), (900.0, 1200.0)] {
+        for (w, h) in [MIN, DEFAULT, (900.0, 1200.0)] {
             let layout = Layout::new(&fonts, w, h, 1.0);
             let (x, y, kw, kh) = layout.key_rect(4, 3);
             assert!(
@@ -849,10 +857,10 @@ mod tests {
     #[test]
     fn keys_are_at_least_44_px_at_the_minimum_window() {
         let fonts = Fonts::load();
-        // MIN_SIZE (260 × 400), grown by the text scale as window.rs does.
+        // MIN_SIZE, grown by the text scale as window.rs does.
         for text_scale in [0.75, 1.0, 1.5, 1.67, 2.0] {
             let k = f32::max(text_scale, 1.0);
-            let (w, h) = ((260.0 * k).round(), (400.0 * k).round());
+            let (w, h) = ((MIN.0 * k).round(), (MIN.1 * k).round());
             let layout = Layout::new(&fonts, w, h, text_scale);
             let (_, _, kw, kh) = layout.key_rect(0, 0);
             assert!(
@@ -867,7 +875,7 @@ mod tests {
         let fonts = Fonts::load();
         // The window stays small while the setting goes up (Wayland apps
         // can't resize themselves).
-        for (w, h) in [(260.0, 400.0), (320.0, 480.0)] {
+        for (w, h) in [MIN, DEFAULT] {
             for text_scale in [1.0, 1.5, 2.0] {
                 let layout = Layout::new(&fonts, w, h, text_scale);
                 let (_, _, kw, kh) = layout.key_rect(4, 3);
@@ -908,7 +916,7 @@ mod tests {
     fn focus_draws_a_ring_in_the_gap() {
         let mut fonts = Fonts::load();
         let palette = Palette::default();
-        let (w, h) = (320usize, 480usize);
+        let (w, h) = (DEFAULT.0 as usize, DEFAULT.1 as usize);
         let draw_with = |fonts: &mut Fonts, focus| {
             let mut bytes = vec![0; w * h * 4];
             let view = View {
@@ -924,7 +932,7 @@ mod tests {
                 fonts,
                 &palette,
                 &view,
-                (320.0, 480.0),
+                DEFAULT,
                 1.0,
             );
             bytes
@@ -933,7 +941,7 @@ mod tests {
             let p = &bytes[(y * w + x) * 4..(y * w + x) * 4 + 3];
             Color::rgb(p[2], p[1], p[0])
         };
-        let layout = Layout::new(&fonts, 320.0, 480.0, 1.0);
+        let layout = Layout::new(&fonts, DEFAULT.0, DEFAULT.1, 1.0);
         let (kx, ky, _, kh) = layout.key_pixels(2, 1, 1.0);
         let plain = draw_with(&mut fonts, None);
         // The key is fill to its edge: no outline.
@@ -948,6 +956,38 @@ mod tests {
             "no ring without focus"
         );
         assert_eq!(at(&focused, ring_x, mid), palette.focus);
+    }
+
+    /// design/tokens.json lists the built-in palette's derived colours too
+    /// (for the website and the contrast check). They must be what
+    /// `Palette::new` derives, so a change to the mixes or to `readable()`
+    /// that moves one fails here until the tokens are regenerated.
+    #[test]
+    fn built_in_palette_is_the_tokens() {
+        let p = Palette::default();
+        for (name, derived, token) in [
+            ("background", p.background, aliasos::BACKGROUND),
+            ("foreground", p.foreground, aliasos::FOREGROUND),
+            ("accent", p.accent, aliasos::ACCENT),
+            ("muted", p.muted, aliasos::MUTED),
+            ("function", p.function, aliasos::FUNCTION),
+            ("operator", p.operator, aliasos::OPERATOR),
+            ("key", p.key, aliasos::KEY),
+            ("key-held", p.key_pressed, aliasos::KEY_HELD),
+            ("on-accent", p.on_accent, aliasos::ON_ACCENT),
+            ("accent-held", p.accent_pressed, aliasos::ACCENT_HELD),
+            ("notice", p.notice, aliasos::NOTICE),
+            // The focus ring is drawn in the foreground.
+            ("focus", p.focus, aliasos::FOREGROUND),
+        ] {
+            assert_eq!(derived, Color::hex(token), "{name}");
+        }
+        // The operator label's size is KEY_SIZE × operator-scale in the code;
+        // its token says the same for the website.
+        assert!(
+            (KEY_SIZE * tokens::scale::OPERATOR_SCALE - type_scale::app::OPERATOR_LABEL).abs()
+                < 1e-4
+        );
     }
 
     #[test]
@@ -1050,7 +1090,7 @@ mod tests {
             &mut fonts,
             &palette,
             &view,
-            (320.0, 480.0),
+            DEFAULT,
             2.0,
         );
         // The best of several batches: a shared CI runner's neighbours can
@@ -1065,7 +1105,7 @@ mod tests {
                         &mut fonts,
                         &palette,
                         &view,
-                        (320.0, 480.0),
+                        DEFAULT,
                         2.0,
                     );
                 }

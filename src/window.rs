@@ -70,6 +70,17 @@ use crate::ui::{self, Palette, View};
 pub const TITLE: &str = "Calculator";
 const APP_ID: &str = "com.aliasproject.calc";
 
+// The window sizes are whole logical pixels: a fractional or negative token
+// would be cut or clamped by `as u32`.
+const _: () = assert!(
+    size::WINDOW_WIDTH.fract() == 0.0
+        && size::WINDOW_HEIGHT.fract() == 0.0
+        && size::WINDOW_MIN_WIDTH.fract() == 0.0
+        && size::WINDOW_MIN_HEIGHT.fract() == 0.0
+        && size::WINDOW_MIN_WIDTH > 0.0
+        && size::WINDOW_MIN_HEIGHT > 0.0
+);
+
 /// Logical size when the compositor leaves it to us (a floating window).
 const DEFAULT_SIZE: (u32, u32) = (size::WINDOW_WIDTH as u32, size::WINDOW_HEIGHT as u32);
 /// 400 tall keeps every key at least 44 px (ui::MIN_KEY) at the smallest size.
