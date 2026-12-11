@@ -401,6 +401,21 @@ pub fn string(body: &mut Vec<u8>, s: &str) {
 pub mod tests {
     use super::*;
 
+    /// Whether this is a11y/tests/atspi/isolate's private session: its
+    /// scratch XDG_RUNTIME_DIR (/tmp/alias-calc-atspi.*), holding the file
+    /// its stand-in org.a11y.Bus makes once it's up. A desktop session has
+    /// neither, so no exported variable can pass for one.
+    pub fn isolated() -> bool {
+        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+            return false;
+        };
+        let Ok(dir) = std::fs::canonicalize(dir) else {
+            return false;
+        };
+        dir.to_string_lossy().starts_with("/tmp/alias-calc-atspi.")
+            && dir.join("a11y-bus-ready").exists()
+    }
+
     /// A METHOD_RETURN to `serial` whose body is `body`, signature `sig`.
     pub fn reply_with(serial: u32, sig: &[u8], body: &[u8]) -> Vec<u8> {
         let mut m = vec![b'l', RETURN, 1, 1];
