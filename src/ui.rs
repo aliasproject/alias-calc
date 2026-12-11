@@ -628,6 +628,7 @@ pub fn hit_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     /// The window's opening and smallest sizes (window.rs's DEFAULT_SIZE and
     /// MIN_SIZE), from the same tokens.
@@ -636,7 +637,6 @@ mod tests {
         tokens::size::WINDOW_MIN_WIDTH,
         tokens::size::WINDOW_MIN_HEIGHT,
     );
-    use std::time::Instant;
 
     #[test]
     fn hit_test_finds_the_corner_keys_and_misses_the_gaps() {
@@ -741,7 +741,7 @@ mod tests {
         let palette = Palette::default();
         let display = "-9,999,999,999,999,999";
         // Tiled to 180 px: narrower than MIN_SIZE allows.
-        let (w, h) = (180usize, 480usize);
+        let (w, h) = (180usize, DEFAULT.1 as usize);
         let mut bytes = vec![0; w * h * 4];
         let view = View {
             expression: "",
