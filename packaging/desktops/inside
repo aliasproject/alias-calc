@@ -1,0 +1,27 @@
+#!/bin/bash
+# Inside the container (packaging/desktops/run): run alias-calc under one headless compositor and report
+# the first frame, decorations, a screenshot where the compositor allows,
+# and that it exits cleanly. $1: sway | kwin | weston
+set -u
+export XDG_RUNTIME_DIR=/tmp/rt; mkdir -p -m 700 $XDG_RUNTIME_DIR
+out=/out/$1; mkdir -p $out
+exec dbus-run-session -- bash -c '
+case '"$1"' in
+  sway) printf "output HEADLESS-1 resolution 1280x800\n" > /tmp/sway.conf
+        WLR_BACKENDS=headless WLR_RENDERER=pixman sway -c /tmp/sway.conf >/tmp/comp.log 2>&1 & ;;
+  kwin) QT_QPA_PLATFORM=offscreen kwin_wayland --virtual --no-lockscreen --socket wayland-1 --width 1280 --height 800 >/tmp/comp.log 2>&1 & ;;
+  weston) weston --backend=headless --socket=wayland-1 >/tmp/comp.log 2>&1 & ;;
+esac
+for _ in $(seq 100); do ls $XDG_RUNTIME_DIR/wayland-* >/dev/null 2>&1 && break; sleep 0.1; done
+export WAYLAND_DISPLAY=$(basename $(ls $XDG_RUNTIME_DIR/wayland-? | head -1))
+echo "compositor socket: $WAYLAND_DISPLAY"
+WAYLAND_DEBUG=1 ALIAS_CALC_TRACE=1 /w/alias-calc > /tmp/app.log 2>&1 & app=$!
+sleep 2
+grep "\[trace\]" /tmp/app.log | head -12
+echo "xdg-decoration offered: $(grep -c "zxdg_decoration_manager_v1" /tmp/app.log)"
+grep -m3 "zxdg_toplevel_decoration_v1.*configure" /tmp/app.log
+grep -m2 "xdg_toplevel.*configure(" /tmp/app.log
+grim /tmp/shot.png 2>/tmp/grim.err && cp /tmp/shot.png '"$out"'/shot.png && echo "screenshot saved" || echo "no screenshot: $(head -1 /tmp/grim.err)"
+alive=$(kill -0 $app 2>/dev/null && echo yes || echo no); echo "app running after 2 s: $alive"
+kill $app; wait $app; echo "app exit status on SIGTERM: $?"
+'
