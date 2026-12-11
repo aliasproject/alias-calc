@@ -20,5 +20,5 @@ for line in sys.stdin:
     if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["kind"] == ["bin"]:
         print(m["executable"])')
 [[ -x $test ]] || { echo "no test binary" >&2; exit 2; }
-export ISOLATE_A11Y_ENABLED=0 ISOLATE_SCREEN_READER=0
+export ISOLATE_A11Y_ENABLED=0 ISOLATE_SCREEN_READER=0 ALIAS_CALC_TEST_BUS_PY=$here/bus.py
 exec "$here/isolate" "$test" --ignored --exact status::tests::watches_the_session_bus --nocapture

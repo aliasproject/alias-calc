@@ -7,7 +7,9 @@
 //! busctl, sd-bus and the old /proc scan: bench/screen-reader/): one
 //! connection, EXTERNAL authentication, and Gets sent with NO_AUTO_START so
 //! asking never starts at-spi-bus-launcher. When accessibility is off the
-//! connection stays open with a match for PropertiesChanged, as one more fd
+//! connection stays open with matches for PropertiesChanged and for
+//! org.a11y.Bus changing owner (a launcher started later, already on,
+//! sends only the latter), as one more fd
 //! in the event loop's poll: no wakeups until something changes.
 //! Little-endian messages only; anything unexpected reads as "off".
 
@@ -28,8 +30,13 @@ const CALL: u8 = 1;
 const RETURN: u8 = 2;
 const SIGNAL: u8 = 4;
 
+/// The status changing.
 const MATCH: &str = "type='signal',sender='org.a11y.Bus',path='/org/a11y/bus',\
 interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.a11y.Status'";
+/// org.a11y.Bus starting or stopping: a launcher that starts with the
+/// status already on sends no PropertiesChanged.
+const OWNER: &str = "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',\
+interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.a11y.Bus'";
 
 /// A connection watching org.a11y.Status.
 pub struct Status {
@@ -90,17 +97,19 @@ impl Status {
                     "",
                     &[],
                 );
-                let mut rule = Vec::new();
-                put_str(&mut rule, MATCH);
-                status.call(
-                    &mut out,
-                    "org.freedesktop.DBus",
-                    "/org/freedesktop/DBus",
-                    "org.freedesktop.DBus",
-                    "AddMatch",
-                    "s",
-                    &rule,
-                );
+                for rule in [MATCH, OWNER] {
+                    let mut body = Vec::new();
+                    put_str(&mut body, rule);
+                    status.call(
+                        &mut out,
+                        "org.freedesktop.DBus",
+                        "/org/freedesktop/DBus",
+                        "org.freedesktop.DBus",
+                        "AddMatch",
+                        "s",
+                        &body,
+                    );
+                }
                 status.ask(&mut out);
                 status.stream.write_all(&out)?;
                 let on = loop {
@@ -142,7 +151,8 @@ impl Status {
     /// A reply to the Gets, or a change signal (answered with fresh Gets,
     /// so its body needn't be parsed). Some(on) once both replies are in.
     fn handle(&mut self, msg: Message) -> io::Result<Option<bool>> {
-        if msg.kind == SIGNAL && msg.member.as_deref() == Some(b"PropertiesChanged") {
+        // Either match: the body needn't be read, as fresh Gets answer it.
+        if msg.kind == SIGNAL {
             if self.pending.is_none() {
                 let mut out = Vec::new();
                 self.ask(&mut out);
@@ -503,6 +513,89 @@ mod tests {
             assert!(seen, "{property} on read as off");
             println!("{property} on seen in {:?}", start.elapsed());
         }
+
+        // org.a11y.Bus appearing after the watch starts, already on, as
+        // when Orca's start activates at-spi-bus-launcher: no
+        // PropertiesChanged is sent, only the name's new owner.
+        let busctl = |args: &[&str]| {
+            let out = std::process::Command::new("busctl")
+                .arg("--user")
+                .args(args)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let pid = busctl(&[
+            "call",
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            "s",
+            "org.a11y.Bus",
+        ]);
+        let pid = pid.split_whitespace().nth(1).expect("bus.py's pid");
+        assert!(
+            std::process::Command::new("kill")
+                .arg(pid)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let gone = Instant::now();
+        // It stays activatable (the system's service file), so ask for an owner.
+        while busctl(&[
+            "call",
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            "s",
+            "org.a11y.Bus",
+        ])
+        .trim()
+            != "b false"
+        {
+            assert!(
+                gone.elapsed() < Duration::from_secs(2),
+                "bus.py didn't stop"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (mut status, on) = Status::connect().expect("a session bus");
+        assert!(!on, "no org.a11y.Bus reads as off");
+        let start = Instant::now();
+        let bus_py = std::env::var("ALIAS_CALC_TEST_BUS_PY").expect("ALIAS_CALC_TEST_BUS_PY");
+        let mut stand_in = std::process::Command::new("python3")
+            .args(["-I", &bus_py])
+            .env("ISOLATE_A11Y_ENABLED", "1")
+            .env("ISOLATE_SCREEN_READER", "0")
+            .spawn()
+            .unwrap();
+        let seen = loop {
+            let left = Duration::from_secs(2).saturating_sub(start.elapsed());
+            if left.is_zero() {
+                break false;
+            }
+            let wait = Timespec {
+                tv_sec: 0,
+                tv_nsec: left.subsec_nanos() as _,
+            };
+            let mut fds = [PollFd::new(&status.stream, PollFlags::IN)];
+            if poll(&mut fds, Some(&wait)).unwrap() == 0 {
+                continue;
+            }
+            if status.changed().unwrap() == Some(true) {
+                break true;
+            }
+        };
+        let _ = stand_in.kill();
+        let _ = stand_in.wait();
+        assert!(
+            seen,
+            "org.a11y.Bus appearing, already on, wasn't seen within 2 s (bus.py's start included)"
+        );
+        println!("org.a11y.Bus appearing, on, seen in {:?}", start.elapsed());
     }
 
     /// Either property on is on; both replies are needed first.
