@@ -12,9 +12,9 @@
   /* Derived: background 65% of the way to foreground, made readable on background. The expression line; on the website secondary text, captions and the secondary button's border. */
   --muted: #93999c;
   /* Derived: muted made readable on key and key-held. The C, ±, % and ⌫ labels; on the website comments in code blocks. */
-  --function: #a3a8ab;
+  --function: #a2a7aa;
   /* Derived: accent made readable on key and key-held. The ÷ × − + labels; on the website the $ prompt in code blocks. */
-  --operator: #99abb4;
+  --operator: #96a9b2;
   /* Derived: background 8% towards foreground (6% on a light theme). Key fills; on the website cards, code blocks and the secondary button's fill, and 1 px dividers. */
   --key: #232a2e;
   /* Derived: background 18% towards foreground (14% light). A held key; on the website a hovered or pressed secondary button. */

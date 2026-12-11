@@ -10,6 +10,7 @@ mod dbus;
 mod desktop;
 mod engine;
 mod input;
+mod png;
 mod render;
 mod status;
 mod textsize;
@@ -32,8 +33,10 @@ fn main() -> ExitCode {
             println!("{}", cli::USAGE);
             return ExitCode::SUCCESS;
         }
-        // Calculations without a window, for scripts and agents.
-        Some("--keys" | "--eval" | "--json") => return cli::run(std::env::args().skip(1)),
+        // Calculations and pictures without a window, for scripts and agents.
+        Some("--keys" | "--eval" | "--json" | "--render" | "--size" | "--theme") => {
+            return cli::run(std::env::args().skip(1));
+        }
         Some(other) => {
             eprintln!("alias-calc: unknown argument {other:?} (try --help)");
             return ExitCode::from(2);

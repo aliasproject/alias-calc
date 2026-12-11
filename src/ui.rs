@@ -186,7 +186,8 @@ impl Palette {
             key_pressed = key_pressed.mix(away_from_text, 0.1);
             labels = KeyLabels::on(background, foreground, muted, accent, key, key_pressed);
         }
-        // Never seen to fail over 4 million random themes; if a change to the
+        // Never seen to fail over 4 million random themes (any_theme_meets_aa
+        // raised to 4,000,000, re-run with 2% steps); if a change to the
         // steps or mixes ever breaks that, debug builds and the tests say so.
         debug_assert!(
             labels.pass(background, key, key_pressed),
@@ -245,8 +246,12 @@ impl KeyLabels {
     }
 }
 
+/// How finely `readable` moves a colour: 2% steps, as Alias Remote does, so
+/// both apps pick the same shades for the same theme.
+const STEPS: u32 = 50;
+
 /// `ink`, or the nearest colour towards white or black that has at least
-/// `min` contrast with every one of `grounds`. It moves in 5% steps and stops
+/// `min` contrast with every one of `grounds`. It moves in 2% steps and stops
 /// at the first step where either direction passes, taking the direction
 /// with more contrast there. If neither gets there it returns the better of white
 /// and black; for 4.5:1 that can't happen with the grounds used here (white
@@ -262,8 +267,8 @@ fn readable(ink: Color, grounds: &[Color], min: f32) -> Color {
     if worst(ink) >= min {
         return ink;
     }
-    for step in 1..=20 {
-        let t = step as f32 / 20.0;
+    for step in 1..=STEPS {
+        let t = step as f32 / STEPS as f32;
         let candidates = [ink.mix(WHITE, t), ink.mix(BLACK, t)];
         let best = candidates
             .into_iter()

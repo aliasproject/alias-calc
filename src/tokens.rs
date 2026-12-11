@@ -19,10 +19,10 @@ pub mod aliasos {
     pub const MUTED: u32 = 0x93999C;
 
     /// Derived: muted made readable on key and key-held. The C, ±, % and ⌫ labels; on the website comments in code blocks.
-    pub const FUNCTION: u32 = 0xA3A8AB;
+    pub const FUNCTION: u32 = 0xA2A7AA;
 
     /// Derived: accent made readable on key and key-held. The ÷ × − + labels; on the website the $ prompt in code blocks.
-    pub const OPERATOR: u32 = 0x99ABB4;
+    pub const OPERATOR: u32 = 0x96A9B2;
 
     /// Derived: background 8% towards foreground (6% on a light theme). Key fills; on the website cards, code blocks and the secondary button's fill, and 1 px dividers.
     pub const KEY: u32 = 0x232A2E;
@@ -64,10 +64,10 @@ pub mod light {
     pub const MUTED: u32 = 0x585E63;
 
     /// Derived: muted made readable on key and key-held. The C, ±, % and ⌫ labels; on the website comments in code blocks.
-    pub const FUNCTION: u32 = 0x4B5054;
+    pub const FUNCTION: u32 = 0x4A4F53;
 
     /// Derived: accent made readable on key and key-held. The ÷ × − + labels; on the website the $ prompt in code blocks.
-    pub const OPERATOR: u32 = 0x404B51;
+    pub const OPERATOR: u32 = 0x455157;
 
     /// Derived: background 8% towards foreground (6% on a light theme). Key fills; on the website cards, code blocks and the secondary button's fill, and 1 px dividers.
     pub const KEY: u32 = 0xCCD1D4;
@@ -82,7 +82,7 @@ pub mod light {
     pub const ACCENT_HELD: u32 = 0x9FB0B9;
 
     /// Derived: accent made readable on background. "Copied" in place of the expression line.
-    pub const NOTICE: u32 = 0x536269;
+    pub const NOTICE: u32 = 0x54636A;
 
     /// The app icon's tile (packaging/icons/com.aliasproject.calc.svg). Icon and favicon only, never UI.
     pub const ICON_TILE: u32 = 0x26262A;

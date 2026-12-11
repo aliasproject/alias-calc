@@ -8,7 +8,8 @@ doesn't have.
 IsEnabled and ScreenReaderEnabled start as $ISOLATE_A11Y_ENABLED and
 $ISOLATE_SCREEN_READER (1, the default, or 0) and can be set, as Orca sets
 IsEnabled and GNOME's settings set ScreenReaderEnabled; a change is
-announced with PropertiesChanged, as the real launcher does.
+announced with PropertiesChanged, as the real launcher does. Once it owns
+the name it creates the file named by $ISOLATE_BUS_READY, if set.
 """
 
 import os
@@ -54,5 +55,11 @@ def acquired(conn, name):
         conn.register_object("/org/a11y/bus", iface, call, get, set_)
 
 
-Gio.bus_own_name(Gio.BusType.SESSION, "org.a11y.Bus", 0, acquired, None, None)
+def owned(conn, name):
+    ready = os.environ.get("ISOLATE_BUS_READY")
+    if ready:
+        open(ready, "w").close()
+
+
+Gio.bus_own_name(Gio.BusType.SESSION, "org.a11y.Bus", 0, acquired, owned, None)
 GLib.MainLoop().run()
