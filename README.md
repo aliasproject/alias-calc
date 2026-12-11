@@ -30,6 +30,15 @@ Error
 
 `status` is `ok`, `error` or `incomplete` (no `=` yet), and `result` is `null` unless it's `ok`. The exit status is 1 for an error and 2 for a bad argument or an unknown key. `alias-calc --help` lists the key names.
 
+`--render FILE.png` draws the window those keys leave (or a new calculator, with no keys) to a PNG, without Wayland, and prints the same output. It uses the built-in theme and text size and reads nothing from the desktop, so the same keys always draw the same picture. `--size WxH` sets the window's size (320x480 by default), and `--theme colors.toml` uses that file's `background`, `foreground` and `accent`. It exits 3 when it can't read the theme or write the file.
+
+```
+$ alias-calc --render result.png --keys "1234 * 5.5 =" --json
+{"expression":"1,234 × 5.5","result":"6787","display":"6,787","status":"ok"}
+```
+
+`tests/render/` holds the expected pictures of a new calculator, a result and an error. After a deliberate change to the look, `ALIAS_CALC_BLESS=1 cargo test render_matches` saves new ones: look at them before committing.
+
 ## Build
 
 ```sh

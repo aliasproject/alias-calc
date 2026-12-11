@@ -53,6 +53,18 @@ fn load_from(sources: &[PathBuf]) -> Option<Palette> {
     })
 }
 
+/// The palette in a `colors.toml` file, for `--render --theme`.
+pub fn load_file(path: &std::path::Path) -> Result<Palette, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("can't read {}: {err}", path.display()))?;
+    palette_from(&text).ok_or_else(|| {
+        format!(
+            "{} has no background and foreground colours",
+            path.display()
+        )
+    })
+}
+
 /// The palette a `colors.toml` describes. It needs `background` and
 /// `foreground`; `accent` falls back to `color4` (blue), then to the
 /// foreground.
