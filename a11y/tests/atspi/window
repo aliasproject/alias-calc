@@ -4,7 +4,11 @@
 # build runs with ALIAS_CALC_A11Y=1, window.py dumps its accessibility tree
 # and presses keys by name, and reads the result back.
 #
-#   a11y/tests/atspi/window [BINARY] [--tree FILE]
+#   a11y/tests/atspi/window [BINARY] [--tree FILE] [--late]
+#
+# --late starts the calculator the default way instead, with accessibility
+# off on the private bus: it must watch without loading the library, then
+# start it when IsEnabled turns on (as Orca does), and pass the same checks.
 #
 # BINARY defaults to a fresh `cargo build --workspace --release`, which also
 # puts the screen reader library beside it. --tree writes the tree as JSON.
@@ -12,10 +16,11 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
-bin= tree=
+bin= tree= late=
 while (($#)); do
   case $1 in
     --tree) tree=$(realpath -m "${2:?--tree needs a file}"); shift 2 ;;
+    --late) late=late; shift ;;
     *) bin=$1; shift ;;
   esac
 done
@@ -32,4 +37,7 @@ fi
 bin=$(realpath "$bin")
 [[ -f $(dirname "$bin")/libalias_calc_a11y.so ]] ||
   { echo "no libalias_calc_a11y.so beside $bin: build with --workspace" >&2; exit 2; }
-exec "$here/isolate" "$here/window-session" "$bin" "$tree"
+if [[ $late ]]; then
+  export ISOLATE_A11Y_ENABLED=0 ISOLATE_SCREEN_READER=0
+fi
+exec "$here/isolate" "$here/window-session" "$bin" "$tree" $late

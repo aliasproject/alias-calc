@@ -49,6 +49,9 @@ pub struct Status {
     /// The Gets in flight: the serial of the second, and whether a reply
     /// so far said "on".
     pending: Option<(u32, bool)>,
+    /// A change signal came while Gets were in flight: their answers may
+    /// be from before it, so ask again once they're in.
+    again: bool,
 }
 
 struct Message {
@@ -64,67 +67,86 @@ fn bad() -> io::Error {
 
 impl Status {
     /// Connects, asks, and waits up to `TIMEOUT` for the answer: the
-    /// connection (to keep watching) and whether accessibility is on. None
-    /// when there's no session bus or it doesn't answer.
+    /// connection (to keep watching) and whether accessibility is on. A
+    /// bus that hasn't answered by then reads as off for now, and its
+    /// answer comes through `changed`. None when there's no session bus.
     pub fn connect() -> Option<(Status, bool)> {
-        let run = || -> io::Result<(Status, bool)> {
-            let deadline = Instant::now() + TIMEOUT;
-            let mut last = io::Error::from(io::ErrorKind::NotFound);
-            for addr in addresses() {
-                let stream = match UnixStream::connect_addr(&addr) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        last = e;
-                        continue;
-                    }
-                };
-                stream.set_write_timeout(Some(TIMEOUT))?;
-                let mut status = Status {
-                    stream,
-                    serial: 0,
-                    buf: Vec::new(),
-                    deadline: Some(deadline),
-                    pending: None,
-                };
-                status.auth()?;
-                let mut out = Vec::new();
-                status.call(
-                    &mut out,
-                    "org.freedesktop.DBus",
-                    "/org/freedesktop/DBus",
-                    "org.freedesktop.DBus",
-                    "Hello",
-                    "",
-                    &[],
-                );
-                for rule in [MATCH, OWNER] {
-                    let mut body = Vec::new();
-                    put_str(&mut body, rule);
-                    status.call(
-                        &mut out,
-                        "org.freedesktop.DBus",
-                        "/org/freedesktop/DBus",
-                        "org.freedesktop.DBus",
-                        "AddMatch",
-                        "s",
-                        &body,
-                    );
-                }
-                status.ask(&mut out);
-                status.stream.write_all(&out)?;
-                let on = loop {
-                    let msg = status.next()?;
+        Status::connect_any(addresses())
+    }
+
+    /// The first address that answers, all within one `TIMEOUT`.
+    fn connect_any(addresses: Vec<SocketAddr>) -> Option<(Status, bool)> {
+        let deadline = Instant::now() + TIMEOUT;
+        addresses
+            .into_iter()
+            .find_map(|addr| Status::connect_to(&addr, deadline).ok())
+    }
+
+    fn connect_to(addr: &SocketAddr, deadline: Instant) -> io::Result<(Status, bool)> {
+        let stream = UnixStream::connect_addr(addr)?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        let mut status = Status {
+            stream,
+            serial: 0,
+            buf: Vec::new(),
+            deadline: Some(deadline),
+            pending: None,
+            again: false,
+        };
+        status.auth()?;
+        let mut out = Vec::new();
+        status.call(
+            &mut out,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "Hello",
+            "",
+            &[],
+        );
+        for rule in [MATCH, OWNER] {
+            let mut body = Vec::new();
+            put_str(&mut body, rule);
+            status.call(
+                &mut out,
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "AddMatch",
+                "s",
+                &body,
+            );
+        }
+        status.ask(&mut out);
+        status.stream.write_all(&out)?;
+        let mut on = loop {
+            match status.next() {
+                Ok(msg) => {
                     if let Some(on) = status.handle(msg)? {
                         break on;
                     }
-                };
-                status.deadline = None;
-                status.stream.set_nonblocking(true)?;
-                return Ok((status, on));
+                }
+                // Slow: off for now, and keep watching for the answer.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    break false;
+                }
+                Err(e) => return Err(e),
             }
-            Err(last)
         };
-        run().ok()
+        status.deadline = None;
+        status.stream.set_read_timeout(None)?;
+        status.stream.set_nonblocking(true)?;
+        // A change may already be read in with the replies: the fd won't
+        // poll readable for it again.
+        if !on && let Some(now) = status.changed()? {
+            on = now;
+        }
+        Ok((status, on))
     }
 
     pub fn fd(&self) -> BorrowedFd<'_> {
@@ -143,6 +165,9 @@ impl Status {
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(seen),
+                // An "on" already read still counts: the bridge starts and
+                // the watch ends anyway.
+                Err(_) if seen == Some(true) => return Ok(seen),
                 Err(e) => return Err(e),
             }
         }
@@ -154,9 +179,9 @@ impl Status {
         // Either match: the body needn't be read, as fresh Gets answer it.
         if msg.kind == SIGNAL {
             if self.pending.is_none() {
-                let mut out = Vec::new();
-                self.ask(&mut out);
-                self.stream.write_all(&out)?;
+                self.send_ask()?;
+            } else {
+                self.again = true;
             }
             return Ok(None);
         }
@@ -168,6 +193,13 @@ impl Status {
                 let on = on || (msg.kind == RETURN && variant_bool(&msg.body) == Some(true));
                 if s == last {
                     self.pending = None;
+                    if self.again {
+                        // These answers may be from before the change: an
+                        // "on" holds, but an "off" waits for fresh ones.
+                        self.again = false;
+                        self.send_ask()?;
+                        return Ok(on.then_some(true));
+                    }
                     return Ok(Some(on));
                 }
                 self.pending = Some((last, on));
@@ -175,6 +207,12 @@ impl Status {
             _ => {}
         }
         Ok(None)
+    }
+
+    fn send_ask(&mut self) -> io::Result<()> {
+        let mut out = Vec::new();
+        self.ask(&mut out);
+        self.stream.write_all(&out)
     }
 
     /// Both Gets, together.
@@ -598,6 +636,128 @@ mod tests {
         println!("org.a11y.Bus appearing, on, seen in {:?}", start.elapsed());
     }
 
+    /// A signal with no body, as the change matches send.
+    fn signal() -> Vec<u8> {
+        let mut m = vec![b'l', SIGNAL, 1, 1];
+        m.extend(0u32.to_le_bytes());
+        m.extend(7u32.to_le_bytes());
+        m.extend(0u32.to_le_bytes());
+        m
+    }
+
+    /// A change while the Gets are out asks again once they're in: their
+    /// answers may be from before it.
+    #[test]
+    fn a_change_while_asking_asks_again() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.set_nonblocking(true).unwrap();
+        let mut s = Status {
+            stream: a,
+            serial: 5,
+            buf: Vec::new(),
+            deadline: None,
+            pending: Some((5, false)),
+            again: false,
+        };
+        let sent = |b: &mut UnixStream| {
+            let mut got = [0u8; 4096];
+            b.read(&mut got).unwrap_or(0)
+        };
+        assert_eq!(
+            s.handle(parse(&signal()).unwrap().unwrap().0).unwrap(),
+            None
+        );
+        assert_eq!(sent(&mut b), 0, "nothing sent while the Gets are out");
+        s.handle(parse(&reply(4, false)).unwrap().unwrap().0)
+            .unwrap();
+        let stale = s
+            .handle(parse(&reply(5, false)).unwrap().unwrap().0)
+            .unwrap();
+        assert_eq!(
+            stale, None,
+            "an off from before the change isn't the answer"
+        );
+        assert!(sent(&mut b) > 0, "asked again");
+        assert_eq!(s.pending, Some((7, false)));
+    }
+
+    /// A stand-in bus on a fresh socket: it authenticates, then (after
+    /// `delay`) answers the two Gets, serials 4 and 5. With `hang_up` it
+    /// closes at once instead.
+    fn fake_bus(name: &str, delay: Duration, on: bool, hang_up: bool) -> SocketAddr {
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!(
+            "alias-calc-test-{}-{name}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let _ = std::fs::remove_file(&path);
+            if hang_up {
+                return;
+            }
+            let mut seen = Vec::new();
+            let mut byte = [0u8];
+            while !seen.ends_with(b"\r\n") {
+                c.read_exact(&mut byte).unwrap();
+                seen.push(byte[0]);
+            }
+            c.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")
+                .unwrap();
+            std::thread::sleep(delay);
+            c.write_all(&reply(4, false)).unwrap();
+            c.write_all(&reply(5, on)).unwrap();
+            // Hold the connection open, as a bus does.
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        SocketAddr::from_pathname(std::env::temp_dir().join(format!(
+            "alias-calc-test-{}-{name}.sock",
+            std::process::id()
+        )))
+        .unwrap()
+    }
+
+    fn wait_for_change(status: &mut Status) -> Option<bool> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) {
+            let mut fds = [PollFd::new(&status.stream, PollFlags::IN)];
+            let wait = Timespec {
+                tv_sec: 0,
+                tv_nsec: 100_000_000,
+            };
+            poll(&mut fds, Some(&wait)).unwrap();
+            if let Some(on) = status.changed().unwrap() {
+                return Some(on);
+            }
+        }
+        None
+    }
+
+    /// A bus that answers after `TIMEOUT` reads as off at first, holds
+    /// up startup no longer than that, and is still heard.
+    #[test]
+    fn a_slow_bus_is_off_for_now_then_heard() {
+        let addr = fake_bus("slow", TIMEOUT * 3, true, false);
+        let start = Instant::now();
+        let (mut status, on) = Status::connect_any(vec![addr]).expect("connected");
+        let took = start.elapsed();
+        assert!(!on);
+        assert!(took < TIMEOUT + Duration::from_millis(30), "{took:?}");
+        assert_eq!(wait_for_change(&mut status), Some(true));
+    }
+
+    /// A bus that fails on one address doesn't stop the next being tried.
+    #[test]
+    fn a_failing_address_moves_on_to_the_next() {
+        let dead = fake_bus("dead", Duration::ZERO, false, true);
+        let live = fake_bus("live", Duration::ZERO, true, false);
+        let (_, on) = Status::connect_any(vec![dead, live]).expect("the second address");
+        assert!(on);
+    }
+
     /// Either property on is on; both replies are needed first.
     #[test]
     fn either_property_turns_it_on() {
@@ -613,6 +773,7 @@ mod tests {
                 buf: Vec::new(),
                 deadline: None,
                 pending: Some((4, false)),
+                again: false,
             };
             let one = parse(&reply(3, first)).unwrap().unwrap().0;
             assert_eq!(s.handle(one).unwrap(), None);

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs Alias Calc from this checkout: the release binary, the screen
-# reader library (loaded only while Orca runs), the desktop entry and the
+# reader library (loaded only while accessibility is on), the desktop entry and the
 # icons.
 #
 #   ./install.sh               build, then install into ~/.local

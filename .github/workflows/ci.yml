@@ -79,7 +79,7 @@ jobs:
         run: |
           python3 -m py_compile bench/calcbench.py a11y/tests/atspi/*.py
           bash -n bench/run
-          for script in isolate library run window window-session; do
+          for script in isolate library run status window window-session; do
             bash -n "a11y/tests/atspi/$script"
           done
           sh -n install.sh
@@ -125,6 +125,8 @@ jobs:
         run: a11y/tests/atspi/run target/release/libalias_calc_a11y.so
       - name: The window through AT-SPI
         run: a11y/tests/atspi/window target/release/alias-calc --tree atspi-tree.json
+      - name: A screen reader started after the window
+        run: a11y/tests/atspi/window target/release/alias-calc --late
       - name: Keep the accessibility tree
         if: always()
         uses: actions/upload-artifact@v4
