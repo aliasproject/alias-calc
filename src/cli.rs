@@ -1,16 +1,22 @@
 //! The command line: `--keys` and `--eval` run the real engine without a
-//! window and print what the calculator would show, as text or JSON. It's
-//! for scripts and agents, which can then check a calculation the way a
-//! person sees it.
+//! window and print what the calculator would show, as text or JSON, and
+//! `--render` draws the window it would show to a PNG. It's for scripts and
+//! agents, which can then check a calculation the way a person sees it.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::engine::{Calc, EXACT_DIGITS, Key, Op, key_named, significant_digits};
+use crate::render::{Canvas, Fonts};
+use crate::ui::{self, Palette, View};
+use crate::{png, theme};
 
 pub const USAGE: &str = "\
 Usage: alias-calc
        alias-calc --keys KEYS [--json]
        alias-calc --eval EXPRESSION [--json]
+       alias-calc --render FILE.png [--keys KEYS | --eval EXPRESSION]
+                  [--size WxH] [--theme colors.toml] [--json]
 
   --keys KEYS        Press keys separated by spaces, as the keypad does:
                      digits (or whole numbers like 12.5), + - * x / ^ = % .,
@@ -24,16 +30,50 @@ Usage: alias-calc
   --json             Print {\"expression\",\"result\",\"display\",\"status\"}.
                      status is ok, error or incomplete; result is null
                      unless status is ok.
+  --render FILE.png  Draw the window after the keys (none: a new
+                     calculator) to a PNG, without Wayland, and print as
+                     above. The built-in theme and text size, nothing from
+                     the desktop, so the same keys always draw the same.
+  --size WxH         The window's size for --render (default 320x480).
+                     The window itself is never smaller than 260x400.
+  --theme FILE       A colors.toml (background, foreground, accent) for
+                     --render instead of the built-in theme.
 
 Exit status: 0 ok or incomplete, 1 when the calculation has no answer
-(the display shows Error), 2 for a bad argument or an unknown key.
+(the display shows Error), 2 for a bad argument or an unknown key, 3
+when --render can't read the theme or write the file.
 
-Set ALIAS_CALC_TRACE=1 to print the window's startup timings.";
+Set ALIAS_CALC_TRACE=1 to print the window's startup timings, and
+ALIAS_CALC_A11Y=1 to load the accessibility tree without a screen reader.";
 
 #[derive(Debug, PartialEq)]
 enum Input {
     Keys(String),
     Eval(String),
+}
+
+/// The window's size when `--size` isn't given: the window's own default.
+pub const RENDER_SIZE: (u32, u32) = (320, 480);
+/// The largest side `--size` takes, and the most pixels: 4096x4096 holds
+/// about 220 MB while it's drawn and encoded, so a typo can't ask for
+/// gigabytes.
+const MAX_SIDE: u32 = 8192;
+const MAX_PIXELS: u64 = 4096 * 4096;
+
+/// What the arguments ask for.
+#[derive(Debug, PartialEq)]
+struct Options {
+    /// None only with `--render`: a new calculator.
+    input: Option<Input>,
+    json: bool,
+    render: Option<Render>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Render {
+    path: PathBuf,
+    size: (u32, u32),
+    theme: Option<PathBuf>,
 }
 
 /// What the calculator shows after the keys.
@@ -48,7 +88,7 @@ struct Outcome {
 
 /// Runs `--keys`/`--eval` from the arguments after the program name.
 pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
-    let (input, json) = match parse(args) {
+    let options = match parse(args) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => {
             println!("{USAGE}");
@@ -59,14 +99,30 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let outcome = match evaluate(&input) {
-        Ok(outcome) => outcome,
+    // A picture of a new calculator is a fine thing to ask for, even as
+    // `--keys ""` from a script.
+    let rendering = options.render.is_some();
+    let keys = match options
+        .input
+        .as_ref()
+        .map(|input| keys_of(input, rendering))
+        .transpose()
+    {
+        Ok(keys) => keys.unwrap_or_default(),
         Err(err) => {
             eprintln!("alias-calc: {err}");
             return ExitCode::from(2);
         }
     };
-    if json {
+    let calc = press_all(&keys);
+    if let Some(render) = &options.render
+        && let Err(err) = render_to_file(&calc, render)
+    {
+        eprintln!("alias-calc: {err}");
+        return ExitCode::from(3);
+    }
+    let outcome = outcome_of(&calc);
+    if options.json {
         println!("{}", to_json(&outcome));
     } else {
         println!("{}", outcome.display);
@@ -78,49 +134,131 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     }
 }
 
-/// The input and whether to print JSON, or `None` for `--help`.
-fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<(Input, bool)>, String> {
+/// What the arguments ask for, or `None` for `--help`.
+fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
     let mut input = None;
     let mut json = false;
+    let (mut path, mut size, mut theme) = (None, None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        let make: fn(String) -> Input = match arg.as_str() {
-            "--json" => {
-                json = true;
-                continue;
-            }
-            "--help" | "-h" => return Ok(None),
-            "--keys" => Input::Keys,
-            "--eval" => Input::Eval,
-            other => return Err(format!("unknown argument {other:?}")),
-        };
+        if arg == "--json" {
+            json = true;
+            continue;
+        }
+        if arg == "--help" || arg == "-h" {
+            return Ok(None);
+        }
+        if !matches!(
+            arg.as_str(),
+            "--keys" | "--eval" | "--render" | "--size" | "--theme"
+        ) {
+            return Err(format!("unknown argument {arg:?}"));
+        }
         let Some(value) = args.next() else {
             return Err(format!("{arg} needs a value"));
         };
-        if input.is_some() {
-            return Err("give one of --keys or --eval, once".into());
+        let once = |taken: bool| {
+            if taken {
+                Err(format!("{arg} is given twice"))
+            } else {
+                Ok(())
+            }
+        };
+        match arg.as_str() {
+            "--keys" | "--eval" => {
+                if input.is_some() {
+                    return Err("give one of --keys or --eval, once".into());
+                }
+                input = Some(if arg == "--keys" {
+                    Input::Keys(value)
+                } else {
+                    Input::Eval(value)
+                });
+            }
+            "--render" => {
+                once(path.is_some())?;
+                path = Some(PathBuf::from(value));
+            }
+            "--size" => {
+                once(size.is_some())?;
+                size = Some(parse_size(&value)?);
+            }
+            _ => {
+                once(theme.is_some())?;
+                theme = Some(PathBuf::from(value));
+            }
         }
-        input = Some(make(value));
     }
-    match input {
-        Some(input) => Ok(Some((input, json))),
-        None => Err("--json needs --keys or --eval".into()),
+    let render = match path {
+        Some(path) => Some(Render {
+            path,
+            size: size.unwrap_or(RENDER_SIZE),
+            theme,
+        }),
+        None if size.is_some() || theme.is_some() => {
+            return Err("--size and --theme need --render".into());
+        }
+        None => None,
+    };
+    if input.is_none() && render.is_none() {
+        return Err("--json needs --keys, --eval or --render".into());
     }
+    Ok(Some(Options {
+        input,
+        json,
+        render,
+    }))
 }
 
-fn evaluate(input: &Input) -> Result<Outcome, String> {
+/// `WxH`, each side 1 to MAX_SIDE, and MAX_PIXELS at most.
+fn parse_size(text: &str) -> Result<(u32, u32), String> {
+    let bad = || {
+        format!(
+            "--size {text:?}: give WxH, like 320x480, each side 1 to {MAX_SIDE}, \
+             {MAX_PIXELS} pixels at most"
+        )
+    };
+    let (w, h) = text.split_once(['x', 'X']).ok_or_else(bad)?;
+    let side = |v: &str| {
+        v.parse::<u32>()
+            .ok()
+            .filter(|n| (1..=MAX_SIDE).contains(n))
+            .ok_or_else(bad)
+    };
+    let (w, h) = (side(w)?, side(h)?);
+    if w as u64 * h as u64 > MAX_PIXELS {
+        return Err(bad());
+    }
+    Ok((w, h))
+}
+
+/// The keys an input presses, refusing input that presses none unless
+/// `allow_empty`.
+fn keys_of(input: &Input, allow_empty: bool) -> Result<Vec<Key>, String> {
     let keys = match input {
         Input::Keys(text) => press_words(text)?,
         Input::Eval(text) => press_expression(text)?,
     };
-    if keys.is_empty() {
+    if keys.is_empty() && !allow_empty {
         return Err("nothing to press".into());
     }
+    Ok(keys)
+}
 
+fn press_all(keys: &[Key]) -> Calc {
     let mut calc = Calc::new();
-    for key in keys {
+    for &key in keys {
         calc.press(key);
     }
+    calc
+}
+
+#[cfg(test)]
+fn evaluate(input: &Input) -> Result<Outcome, String> {
+    Ok(outcome_of(&press_all(&keys_of(input, false)?)))
+}
+
+fn outcome_of(calc: &Calc) -> Outcome {
     let status = if calc.is_error() {
         "error"
     } else if calc.has_result() {
@@ -128,12 +266,58 @@ fn evaluate(input: &Input) -> Result<Outcome, String> {
     } else {
         "incomplete"
     };
-    Ok(Outcome {
+    Outcome {
         expression: calc.expression(),
         display: calc.display(),
         result: calc.has_result().then(|| calc.copy_text()),
         status,
-    })
+    }
+}
+
+/// `--render`: draws the window and writes the PNG.
+fn render_to_file(calc: &Calc, render: &Render) -> Result<(), String> {
+    let palette = match &render.theme {
+        Some(path) => theme::load_file(path)?,
+        None => Palette::default(),
+    };
+    let png = render_png(calc, render.size, &palette);
+    std::fs::write(&render.path, png)
+        .map_err(|err| format!("can't write {}: {err}", render.path.display()))
+}
+
+/// The window as it would look for `calc`, at scale 1 with the default
+/// text size: nothing pressed, no focus ring and no "Copied".
+fn render_png(calc: &Calc, (width, height): (u32, u32), palette: &Palette) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut argb = vec![0u8; w * h * 4];
+    let mut canvas = Canvas::new(&mut argb, w, h);
+    let mut fonts = Fonts::load();
+    let expression = calc.expression();
+    let display = calc.display();
+    let view = View {
+        expression: &expression,
+        display: &display,
+        pressed: None,
+        notice: None,
+        focus: None,
+        text_scale: 1.0,
+    };
+    ui::draw(
+        &mut canvas,
+        &mut fonts,
+        palette,
+        &view,
+        (width as f32, height as f32),
+        1.0,
+    );
+    // ARGB8888 is B, G, R, A in memory.
+    let rgb: Vec<u8> = argb
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|px| [px[2], px[1], px[0]])
+        .collect();
+    png::encode(&rgb, width, height)
 }
 
 /// `--keys`: key names separated by spaces, or whole numbers like 12.5.
@@ -455,17 +639,125 @@ mod tests {
     fn parses_arguments() {
         assert_eq!(
             parse(args(&["--keys", "1 =", "--json"])),
-            Ok(Some((Input::Keys("1 =".into()), true)))
+            Ok(Some(Options {
+                input: Some(Input::Keys("1 =".into())),
+                json: true,
+                render: None
+            }))
         );
         assert_eq!(parse(args(&["--keys", "1 =", "--help"])), Ok(None));
         assert_eq!(
             parse(args(&["--eval", "1"])),
-            Ok(Some((Input::Eval("1".into()), false)))
+            Ok(Some(Options {
+                input: Some(Input::Eval("1".into())),
+                json: false,
+                render: None
+            }))
         );
         assert!(parse(args(&["--json"])).is_err());
         assert!(parse(args(&["--keys"])).is_err());
         assert!(parse(args(&["--keys", "1", "--eval", "2"])).is_err());
         assert!(parse(args(&["--keys", "1", "--what"])).is_err());
+    }
+
+    #[test]
+    fn parses_render_options() {
+        let render = |list: &[&str]| parse(args(list)).map(|o| o.and_then(|o| o.render));
+        assert_eq!(
+            render(&["--render", "a.png"]),
+            Ok(Some(Render {
+                path: "a.png".into(),
+                size: RENDER_SIZE,
+                theme: None
+            }))
+        );
+        assert_eq!(
+            render(&[
+                "--keys", "1", "--render", "a.png", "--size", "640x900", "--theme", "c.toml"
+            ]),
+            Ok(Some(Render {
+                path: "a.png".into(),
+                size: (640, 900),
+                theme: Some("c.toml".into())
+            }))
+        );
+        // A new calculator needs no keys.
+        assert!(
+            parse(args(&["--render", "a.png"]))
+                .unwrap()
+                .unwrap()
+                .input
+                .is_none()
+        );
+        assert_eq!(parse_size("4096x4096"), Ok((4096, 4096)));
+        assert_eq!(parse_size("8192x2048"), Ok((8192, 2048)));
+        // Empty keys draw a new calculator, but print nothing without --render.
+        assert_eq!(keys_of(&Input::Keys(" ".into()), true), Ok(Vec::new()));
+        assert!(keys_of(&Input::Keys(" ".into()), false).is_err());
+        for bad in [
+            &["--size", "320x480"][..],
+            &["--theme", "c.toml"],
+            &["--keys", "1", "--size", "320x480"],
+            &["--render", "a.png", "--size", "320"],
+            &["--render", "a.png", "--size", "0x480"],
+            &["--render", "a.png", "--size", "320x99999"],
+            &["--render", "a.png", "--size", "-1x480"],
+            &["--render", "a.png", "--size", "8192x8192"],
+            &["--render", "a.png", "--render", "b.png"],
+            &["--render"],
+        ] {
+            assert!(parse(args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// The window for each state, compared with the PNGs in tests/render.
+    /// `ALIAS_CALC_BLESS=1 cargo test render_matches` saves new ones after a
+    /// deliberate change; look at them before committing.
+    #[test]
+    fn render_matches_the_saved_images() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/render");
+        let bless = std::env::var_os("ALIAS_CALC_BLESS").is_some();
+        let mut failures = Vec::new();
+        for (name, keys) in [
+            ("empty", ""),
+            ("result", "1234 * 5.5 ="),
+            ("error", "1 / 0 ="),
+        ] {
+            let calc = press_all(&press_words(keys).unwrap());
+            let png = render_png(&calc, RENDER_SIZE, &Palette::default());
+            let path = dir.join(format!("{name}.png"));
+            if bless {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(&path, &png).unwrap();
+                continue;
+            }
+            let (_, _, got) = png::decode(&png).unwrap();
+            let saved = std::fs::read(&path).unwrap_or_else(|e| {
+                panic!("{}: {e} (ALIAS_CALC_BLESS=1 makes it)", path.display())
+            });
+            let (w, h, want) = png::decode(&saved).unwrap();
+            assert_eq!((w, h), RENDER_SIZE, "{name}");
+            // Glyph edges may round a step differently on another CPU, so a
+            // channel may be off by 2; more than 16 such pixels is a change
+            // (one changed key label is about a hundred).
+            let off = got
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(want.as_chunks::<3>().0)
+                .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
+                .count();
+            if off > 16 {
+                // Beside the saved one (ignored by git), to compare.
+                let actual = dir.join(format!("{name}.actual.png"));
+                std::fs::write(&actual, &png).unwrap();
+                failures.push(format!(
+                    "{name}: {off} pixels differ; drawn now: {}",
+                    actual.display()
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     #[test]

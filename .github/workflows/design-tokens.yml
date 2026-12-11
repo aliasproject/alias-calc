@@ -1,6 +1,7 @@
-# design/tokens.json is the only source of the website's CSS custom
-# properties (design/README.md). A pull request or merge that touches it,
-# the generator or the generated file checks that site/tokens.css is current
+# design/tokens.json is the only source of the app's design constants
+# (src/tokens.rs) and the website's CSS custom properties (design/README.md).
+# A pull request or merge that touches it, the generator, the app's source
+# or a generated file checks that src/tokens.rs and site/tokens.css are current
 # and that every contrast pair passes (or is marked pending), and runs the
 # generator's own checks. The generator is a small crate with no
 # dependencies, so this needs only Rust: no container or apt packages.
@@ -12,11 +13,13 @@ on:
     paths:
       - design/**
       - site/tokens.css
+      - src/**
       - .github/workflows/design-tokens.yml
   pull_request:
     paths:
       - design/**
       - site/tokens.css
+      - src/**
       - .github/workflows/design-tokens.yml
   workflow_dispatch:
 

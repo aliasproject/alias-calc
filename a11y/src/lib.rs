@@ -1,7 +1,7 @@
 //! Alias Calc's screen reader bridge: AccessKit, which speaks AT-SPI to
 //! Orca, behind a small C interface. alias-calc loads this library with
-//! dlopen only when a screen reader is running, so without one AccessKit
-//! costs no memory, threads or binary size.
+//! dlopen only when a screen reader is running (or `ALIAS_CALC_A11Y=1` asks
+//! for it), so otherwise AccessKit costs no memory, threads or binary size.
 //!
 //! The library knows nothing about the calculator: it's given a window
 //! title, two texts (the expression and the result, read out when it
@@ -21,12 +21,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use accesskit::{
-    Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Live, Node,
-    NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Invalid, Live,
+    Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate,
 };
 
 /// Bumped on any change to the functions or structs below.
-pub const ABI: u32 = 2;
+pub const ABI: u32 = 3;
 
 /// A borrowed UTF-8 string.
 #[repr(C)]
@@ -49,7 +49,9 @@ impl Str {
     }
 }
 
-/// A button: its spoken name and its rectangle in logical pixels.
+/// A button: its spoken name and its rectangle in logical pixels. A button
+/// with no width or height isn't drawn (an action only the keyboard has, such
+/// as copy): it has no bounds.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Button {
@@ -68,6 +70,8 @@ pub struct State {
     pub result: Str,
     /// A short status ("Copied"), announced when it appears; empty for none.
     pub status: Str,
+    /// Whether the result is an error: the result node is marked invalid.
+    pub error: bool,
     pub buttons: *const Button,
     pub button_count: usize,
     /// The focused button's index, or -1 for the window.
@@ -224,6 +228,9 @@ impl DeactivationHandler for Inactive {
     fn deactivate_accessibility(&mut self) {}
 }
 
+/// The result's description when it's an error.
+const ERROR: &str = "Error";
+
 const WINDOW: NodeId = NodeId(1);
 const EXPRESSION: NodeId = NodeId(2);
 const RESULT: NodeId = NodeId(3);
@@ -276,6 +283,13 @@ unsafe fn tree(state: &State) -> TreeUpdate {
     // SAFETY: the caller's promise.
     result.set_value(unsafe { state.result.get() });
     result.set_live(Live::Polite);
+    // An error is marked, not only the word on screen: invalid, and the
+    // description "Error", as AccessKit 0.25 doesn't yet map invalid to
+    // AT-SPI's invalid-entry state.
+    if state.error {
+        result.set_invalid(Invalid::True);
+        result.set_description(ERROR);
+    }
     nodes.push((RESULT, result));
 
     // A status message (WCAG 4.1.3): read when it appears, silent when it
@@ -292,8 +306,11 @@ unsafe fn tree(state: &State) -> TreeUpdate {
         // SAFETY: the caller's promise.
         node.set_label(unsafe { button.name.get() });
         node.add_action(Action::Click);
-        node.add_action(Action::Focus);
-        node.set_bounds(rect(button.x, button.y, button.width, button.height));
+        // Only a drawn button can take keyboard focus.
+        if button.width > 0.0 && button.height > 0.0 {
+            node.add_action(Action::Focus);
+            node.set_bounds(rect(button.x, button.y, button.width, button.height));
+        }
         children.push(button_node(index));
         nodes.push((button_node(index), node));
     }
@@ -333,8 +350,12 @@ mod tests {
     }
 
     fn update(focus: i32) -> TreeUpdate {
+        update_with(focus, false)
+    }
+
+    fn update_with(focus: i32, error: bool) -> TreeUpdate {
         let names = ["Clear", "7", "Divide"];
-        let buttons: Vec<Button> = names
+        let mut buttons: Vec<Button> = names
             .iter()
             .enumerate()
             .map(|(i, n)| Button {
@@ -345,11 +366,20 @@ mod tests {
                 height: 54.0,
             })
             .collect();
+        // Not drawn: pressable, with no bounds.
+        buttons.push(Button {
+            name: s("Copy"),
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        });
         let state = State {
             title: s("Calculator"),
             expression: s("12 +"),
             result: s("7"),
             status: s("Copied"),
+            error,
             buttons: buttons.as_ptr(),
             button_count: buttons.len(),
             focus,
@@ -368,16 +398,23 @@ mod tests {
             .iter()
             .filter(|(_, n)| n.role() == Role::Button)
             .collect();
-        assert_eq!(buttons.len(), 3);
+        assert_eq!(buttons.len(), 4);
         for (i, (id, node)) in buttons.iter().enumerate() {
             assert_eq!(button_of(*id), Some(i as u32));
             assert!(node.supports_action(Action::Click));
-            assert!(node.supports_action(Action::Focus));
         }
+        assert!(buttons[2].1.supports_action(Action::Focus));
+        assert!(
+            !buttons[3].1.supports_action(Action::Focus),
+            "not drawn, so not focusable"
+        );
         assert_eq!(buttons[2].1.label(), Some("Divide"));
+        assert!(buttons[2].1.bounds().is_some());
+        assert_eq!(buttons[3].1.label(), Some("Copy"));
+        assert_eq!(buttons[3].1.bounds(), None, "not drawn, so no bounds");
         let (_, window) = update.nodes.iter().find(|(id, _)| *id == WINDOW).unwrap();
         assert_eq!(window.label(), Some("Calculator"));
-        assert_eq!(window.children().len(), 6);
+        assert_eq!(window.children().len(), 7);
         let (_, status) = update.nodes.iter().find(|(id, _)| *id == STATUS).unwrap();
         // Announced by name, which only a Label takes from its value.
         assert_eq!(status.role(), Role::Label);
@@ -400,6 +437,12 @@ mod tests {
         assert_eq!(update.focus, button_node(1));
         assert_eq!(self::update(-1).focus, WINDOW);
         assert_eq!(self::update(7).focus, WINDOW, "out of range is the window");
+        assert_eq!(result.invalid(), None);
+        assert_eq!(result.description(), None);
+        let errored = update_with(-1, true);
+        let (_, result) = errored.nodes.iter().find(|(id, _)| *id == RESULT).unwrap();
+        assert_eq!(result.invalid(), Some(Invalid::True));
+        assert_eq!(result.description(), Some(ERROR));
         assert_eq!(button_of(WINDOW), None);
         assert_eq!(button_of(NodeId(FIRST_BUTTON + MAX_BUTTONS)), None);
     }

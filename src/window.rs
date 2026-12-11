@@ -56,11 +56,12 @@ use wayland_protocols::wp::viewporter::client::{
 
 use crate::a11y::{self, Access};
 use crate::clipboard::{self, Paste, Progress};
-use crate::engine::{Calc, Key};
+use crate::engine::{Calc, Key, Op};
 use crate::input;
 use crate::render::{Canvas, Fonts};
 use crate::textsize;
 use crate::theme;
+use crate::tokens::{motion, size};
 use crate::trace;
 use crate::ui::{self, Palette, View};
 
@@ -69,17 +70,30 @@ use crate::ui::{self, Palette, View};
 pub const TITLE: &str = "Calculator";
 const APP_ID: &str = "com.aliasproject.calc";
 
+// The window sizes are whole logical pixels: a fractional or negative token
+// would be cut or clamped by `as u32`.
+const _: () = assert!(
+    size::WINDOW_WIDTH.fract() == 0.0
+        && size::WINDOW_HEIGHT.fract() == 0.0
+        && size::WINDOW_MIN_WIDTH.fract() == 0.0
+        && size::WINDOW_MIN_HEIGHT.fract() == 0.0
+        && size::WINDOW_MIN_WIDTH > 0.0
+        && size::WINDOW_MIN_HEIGHT > 0.0
+);
+
 /// Logical size when the compositor leaves it to us (a floating window).
-const DEFAULT_SIZE: (u32, u32) = (320, 480);
+const DEFAULT_SIZE: (u32, u32) = (size::WINDOW_WIDTH as u32, size::WINDOW_HEIGHT as u32);
 /// 400 tall keeps every key at least 44 px (ui::MIN_KEY) at the smallest size.
-const MIN_SIZE: (u32, u32) = (260, 400);
+const MIN_SIZE: (u32, u32) = (
+    size::WINDOW_MIN_WIDTH as u32,
+    size::WINDOW_MIN_HEIGHT as u32,
+);
 
 /// Key repeat when the compositor doesn't say (it always does on Hyprland).
-const DEFAULT_REPEAT: (Duration, Duration) =
-    (Duration::from_millis(600), Duration::from_millis(40));
+const DEFAULT_REPEAT: (Duration, Duration) = (motion::REPEAT_DELAY, motion::REPEAT_INTERVAL);
 
 /// How long "Copied" shows after a copy.
-const NOTICE_TIME: Duration = Duration::from_millis(1200);
+const NOTICE_TIME: Duration = motion::NOTICE_TIME;
 
 /// The left mouse button (linux/input-event-codes.h BTN_LEFT).
 const BTN_LEFT: u32 = 0x110;
@@ -177,6 +191,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         focus_visible: false,
         access: None,
         a11y_checked: false,
+        input_serial: None,
         keyboard_focused: false,
         scaling,
         configured: false,
@@ -306,14 +321,16 @@ fn event_loop(
             _ => Vec::new(),
         };
         app.access = access;
-        for request in requests {
-            app.screen_reader_asked(request);
-        }
         // Before anything that can `continue`, so the paste is never lost.
         if paste_ready && let Some(mut reading) = paste.take() {
             paste = app.paste_progress(reading.read(), reading);
         }
         app.paste = paste;
+        // After the paste is back in `app`: a Paste request starts a new
+        // one there, which putting the old one back would drop.
+        for request in requests {
+            app.screen_reader_asked(request, &queue.handle());
+        }
         match polled {
             // A repeat or the end of "Copied" came due: the top of the
             // loop handles both.
@@ -405,6 +422,10 @@ struct App {
     a11y_checked: bool,
     /// Whether the window has keyboard focus, for the screen reader.
     keyboard_focused: bool,
+    /// The last serial from a keyboard enter, key, pointer enter or click: a
+    /// copy through the screen reader has none of its own to set the
+    /// selection with.
+    input_serial: Option<u32>,
     /// When "Copied" stops showing, while it shows.
     notice_until: Option<Instant>,
     /// Copy and paste; None when the compositor has no data device manager.
@@ -574,7 +595,7 @@ impl App {
     /// Starts the screen reader bridge if a screen reader is running.
     fn start_a11y(&mut self) {
         self.a11y_checked = true;
-        if a11y::screen_reader_running() {
+        if a11y::wanted() {
             self.access = Access::start();
             if let Some(access) = &mut self.access {
                 access.window_focused(self.keyboard_focused);
@@ -583,16 +604,26 @@ impl App {
         }
     }
 
-    fn screen_reader_asked(&mut self, request: a11y::Request) {
+    fn screen_reader_asked(&mut self, request: a11y::Request, qh: &QueueHandle<Self>) {
         match request {
             a11y::Request::Tree => {}
             // A screen reader works by focus: its press keeps focus, and
             // the ring, on the key, so its next move starts there.
-            a11y::Request::Press(cell) => {
+            a11y::Request::Press(a11y::Target::Key(cell)) => {
                 self.focus = Some(cell);
                 self.focus_visible = true;
                 self.press(ui::action(cell));
             }
+            // The buttons that aren't drawn leave focus where it is.
+            a11y::Request::Press(a11y::Target::Power) => self.press(Key::Op(Op::Pow)),
+            // The compositor takes a selection only with an input event's
+            // serial: without one yet, a copy does nothing.
+            a11y::Request::Press(a11y::Target::Copy) => {
+                if let Some(serial) = self.input_serial {
+                    self.copy(qh, serial);
+                }
+            }
+            a11y::Request::Press(a11y::Target::Paste) => self.paste(),
             a11y::Request::Focus(cell) => {
                 self.focus = Some(cell);
                 self.focus_visible = true;
@@ -615,6 +646,7 @@ impl App {
             expression: &expression,
             display: &display,
             notice: self.notice_until.map(|_| "Copied"),
+            error: self.calc.is_error(),
             // The focus a screen reader hears is the one drawn.
             focus: self.focus.filter(|_| self.focus_visible),
             keys: ui::key_rects(&self.fonts, size, self.text_scale),
@@ -929,11 +961,12 @@ impl KeyboardHandler for App {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: &wl_surface::WlSurface,
-        _: u32,
+        serial: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
         self.keyboard_focused = true;
+        self.input_serial = Some(serial);
         if let Some(access) = &mut self.access {
             access.window_focused(true);
         }
@@ -969,6 +1002,7 @@ impl KeyboardHandler for App {
         serial: u32,
         event: KeyEvent,
     ) {
+        self.input_serial = Some(serial);
         let m = self.modifiers;
         // Ctrl+C / Super+C copy and Ctrl+V / Super+V paste, as in omacalc.
         // aliasOS's universal Super+C/V reach apps as Ctrl+C/V, or as
@@ -1056,9 +1090,10 @@ impl KeyboardHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        self.input_serial = Some(serial);
         if self.key_down.is_some_and(|(raw, _)| raw == event.raw_code) {
             self.key_down = None;
             self.dirty = true;
@@ -1126,6 +1161,7 @@ impl PointerHandler for App {
             self.mouse_at = event.position;
             match event.kind {
                 PointerEventKind::Enter { serial } => {
+                    self.input_serial = Some(serial);
                     if let Some(cursor) = &self.cursor {
                         cursor.set_shape(serial, Shape::Default);
                     }
@@ -1134,8 +1170,11 @@ impl PointerHandler for App {
                 // took the pointer) is over.
                 PointerEventKind::Leave { .. } => self.mouse_down = None,
                 PointerEventKind::Press {
-                    button: BTN_LEFT, ..
+                    button: BTN_LEFT,
+                    serial,
+                    ..
                 } => {
+                    self.input_serial = Some(serial);
                     // Any click ends "Copied", on a key or not.
                     self.end_notice();
                     self.mouse_down = self.button_under_pointer();
@@ -1156,8 +1195,11 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Release {
-                    button: BTN_LEFT, ..
+                    button: BTN_LEFT,
+                    serial,
+                    ..
                 } => {
+                    self.input_serial = Some(serial);
                     // A click counts only if it ends on the button it began on.
                     if let Some(cell) = self.mouse_down.take()
                         && self.button_under_pointer() == Some(cell)

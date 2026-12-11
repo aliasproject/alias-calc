@@ -1,5 +1,5 @@
 /* Generated from design/tokens.json by design/build (design-gen 2.1.0) — don't edit. */
-/* The website reads the generated CSS. The app still holds these values as literals in src/ui.rs and src/window.rs, which must match this file; generating src/tokens.rs and wiring the app to it is still to do. */
+/* The website reads the generated CSS. The app reads the same values from src/tokens.rs. */
 
 :root {
   /* Colours: aliasOS default (built-in, dark). */
@@ -12,9 +12,9 @@
   /* Derived: background 65% of the way to foreground, made readable on background. The expression line; on the website secondary text, captions and the secondary button's border. */
   --muted: #93999c;
   /* Derived: muted made readable on key and key-held. The C, ±, % and ⌫ labels; on the website comments in code blocks. */
-  --function: #a3a8ab;
+  --function: #a2a7aa;
   /* Derived: accent made readable on key and key-held. The ÷ × − + labels; on the website the $ prompt in code blocks. */
-  --operator: #99abb4;
+  --operator: #96a9b2;
   /* Derived: background 8% towards foreground (6% on a light theme). Key fills; on the website cards, code blocks and the secondary button's fill, and 1 px dividers. */
   --key: #232a2e;
   /* Derived: background 18% towards foreground (14% light). A held key; on the website a hovered or pressed secondary button. */

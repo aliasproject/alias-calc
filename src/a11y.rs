@@ -1,9 +1,12 @@
 //! Screen reader support. AccessKit, which speaks AT-SPI to Orca, lives in
 //! a separate library (`a11y/`, `libalias_calc_a11y.so`) that's loaded with
 //! dlopen only when a screen reader is running, checked once after the
-//! first frame. Without one, alias-calc stays one thread, 1 MB and 2.4 MiB;
-//! with one, the library adds three threads and about 2 MiB. Starting Orca
-//! later means relaunching the calculator.
+//! first frame, or when `ALIAS_CALC_A11Y=1` asks for it (a test driver
+//! working through AT-SPI, with no screen reader). Without either,
+//! alias-calc stays one thread, 1 MB and 2.4 MiB; with one, the library adds
+//! three threads and about 2 MiB. Starting Orca later means relaunching the
+//! calculator: watching for it would cost a wakeup or a D-Bus connection
+//! for everyone else.
 //!
 //! The library's thread queues requests and writes to an eventfd that the
 //! event loop polls, so the calculator's state is only ever touched on the
@@ -18,6 +21,22 @@ use rustix::event::{EventfdFlags, eventfd};
 
 use crate::engine::{Key, Op};
 use crate::ui::{self, KEYS};
+
+/// Whether to load the library: `ALIAS_CALC_A11Y=1` asks for it, `0` turns
+/// it off, and otherwise it's whether a screen reader is running.
+pub fn wanted() -> bool {
+    asked(std::env::var_os("ALIAS_CALC_A11Y").as_deref()).unwrap_or_else(screen_reader_running)
+}
+
+/// What `ALIAS_CALC_A11Y` asks for: `Some(true)` for 1, `Some(false)` for 0,
+/// and `None` (look for a screen reader) when unset or anything else.
+fn asked(value: Option<&std::ffi::OsStr>) -> Option<bool> {
+    match value?.as_encoded_bytes() {
+        b"1" => Some(true),
+        b"0" => Some(false),
+        _ => None,
+    }
+}
 
 /// Whether a screen reader is running: a process named `orca`. Reads only
 /// each process's 16-byte `comm`.
@@ -41,11 +60,32 @@ fn is_screen_reader(comm: &[u8]) -> bool {
 pub enum Request {
     /// It wants the whole tree.
     Tree,
-    /// Press the key.
-    Press((usize, usize)),
+    /// Press the button.
+    Press(Target),
     /// Move keyboard focus to the key.
     Focus((usize, usize)),
 }
+
+/// A button in the tree: a key on the keypad, or an action the keypad
+/// doesn't draw, which otherwise only the keyboard has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    Key((usize, usize)),
+    /// `^`.
+    Power,
+    /// Ctrl+C.
+    Copy,
+    /// Ctrl+V.
+    Paste,
+}
+
+/// The buttons after the keypad's, in this order, with no bounds: they
+/// aren't drawn. Names a screen reader says, as for the keys.
+const EXTRAS: [(Target, &str); 3] = [
+    (Target::Power, "Power"),
+    (Target::Copy, "Copy"),
+    (Target::Paste, "Paste"),
+];
 
 /// What the screen reader is told.
 pub struct State<'a> {
@@ -53,6 +93,8 @@ pub struct State<'a> {
     pub display: &'a str,
     /// A status shown under the result ("Copied"), announced with it.
     pub notice: Option<&'a str>,
+    /// Whether the result is an error.
+    pub error: bool,
     /// The focused key, if any; otherwise the window has focus.
     pub focus: Option<(usize, usize)>,
     /// Each key's rectangle (x, y, width, height) in logical pixels.
@@ -61,7 +103,7 @@ pub struct State<'a> {
 }
 
 /// The library's interface version (`ABI` in a11y/src/lib.rs).
-const ABI: u32 = 2;
+const ABI: u32 = 3;
 const LIBRARY: &str = "libalias_calc_a11y.so";
 const REQUEST_TREE: u32 = 1;
 const REQUEST_PRESS: u32 = 2;
@@ -101,6 +143,7 @@ struct CState {
     expression: Str,
     result: Str,
     status: Str,
+    error: bool,
     buttons: *const Button,
     button_count: usize,
     focus: i32,
@@ -275,12 +318,13 @@ impl Access {
             let mut button = 0u32;
             // SAFETY: a live bridge and a writable u32.
             let kind = unsafe { (self.library.next)(self.bridge, &mut button) };
-            let cell = cell_of_button(button as usize);
-            requests.push(match (kind, cell) {
+            let target = target_of_button(button as usize);
+            requests.push(match (kind, target) {
                 (REQUEST_TREE, _) => Request::Tree,
-                (REQUEST_PRESS, Some(cell)) => Request::Press(cell),
-                (REQUEST_FOCUS, Some(cell)) => Request::Focus(cell),
-                (REQUEST_PRESS | REQUEST_FOCUS, None) => continue,
+                (REQUEST_PRESS, Some(target)) => Request::Press(target),
+                (REQUEST_FOCUS, Some(Target::Key(cell))) => Request::Focus(cell),
+                // The extras aren't drawn, so there's no focus to move.
+                (REQUEST_PRESS | REQUEST_FOCUS, _) => continue,
                 _ => return requests,
             });
         }
@@ -288,19 +332,35 @@ impl Access {
 
     /// Sends what's on screen, if a screen reader has asked for the tree.
     pub fn update(&mut self, state: &State) {
-        let buttons: Vec<Button> = (0..KEYS.len() * COLUMNS)
-            .map(|index| {
-                let (row, col) = (index / COLUMNS, index % COLUMNS);
-                let (x, y, width, height) = state.keys[row][col];
-                Button {
-                    name: spoken_name(ui::action((row, col))).into(),
-                    x,
-                    y,
-                    width,
-                    height,
+        let mut buttons = [Button {
+            name: "".into(),
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        }; BUTTONS];
+        for (index, button) in buttons.iter_mut().enumerate() {
+            match target_of_button(index) {
+                Some(Target::Key((row, col))) => {
+                    let (x, y, width, height) = state.keys[row][col];
+                    *button = Button {
+                        name: spoken_name(ui::action((row, col))).into(),
+                        x,
+                        y,
+                        width,
+                        height,
+                    };
                 }
-            })
-            .collect();
+                Some(extra) => {
+                    button.name = EXTRAS
+                        .iter()
+                        .find(|(t, _)| *t == extra)
+                        .map_or("", |(_, name)| name)
+                        .into();
+                }
+                None => {}
+            }
+        }
         let expression = spoken(state.expression);
         let result = spoken(state.display);
         let c = CState {
@@ -308,6 +368,7 @@ impl Access {
             expression: expression.as_str().into(),
             result: result.as_str().into(),
             status: state.notice.unwrap_or("").into(),
+            error: state.error,
             buttons: buttons.as_ptr(),
             button_count: buttons.len(),
             focus: state
@@ -380,9 +441,16 @@ fn exponent_in_words(word: &str) -> String {
     format!("{mantissa} times 10 to the power of {sign}{digits}")
 }
 
-/// The key a button index (reading order) is.
-fn cell_of_button(index: usize) -> Option<(usize, usize)> {
-    (index < KEYS.len() * COLUMNS).then_some((index / COLUMNS, index % COLUMNS))
+/// Every button: the keypad's, then [`EXTRAS`].
+const BUTTONS: usize = KEYS.len() * COLUMNS + EXTRAS.len();
+
+/// What a button index is: the keypad in reading order, then the extras.
+fn target_of_button(index: usize) -> Option<Target> {
+    let keys = KEYS.len() * COLUMNS;
+    if index < keys {
+        return Some(Target::Key((index / COLUMNS, index % COLUMNS)));
+    }
+    EXTRAS.get(index - keys).map(|(target, _)| *target)
 }
 
 /// What a screen reader says for a key.
@@ -467,11 +535,34 @@ mod tests {
     }
 
     #[test]
-    fn buttons_map_to_keys_in_reading_order() {
-        assert_eq!(cell_of_button(0), Some((0, 0)));
-        assert_eq!(cell_of_button(7), Some((1, 3)));
-        assert_eq!(cell_of_button(19), Some((4, 3)));
-        assert_eq!(cell_of_button(20), None);
+    fn buttons_map_to_keys_in_reading_order_then_the_extras() {
+        assert_eq!(target_of_button(0), Some(Target::Key((0, 0))));
+        assert_eq!(target_of_button(7), Some(Target::Key((1, 3))));
+        assert_eq!(target_of_button(19), Some(Target::Key((4, 3))));
+        assert_eq!(target_of_button(20), Some(Target::Power));
+        assert_eq!(target_of_button(21), Some(Target::Copy));
+        assert_eq!(target_of_button(22), Some(Target::Paste));
+        assert_eq!(target_of_button(23), None);
+        assert_eq!(BUTTONS, 23);
+        // Spoken names, unique across keys and extras.
+        assert_eq!(EXTRAS[0].1, spoken_name(Key::Op(Op::Pow)));
+        for (_, name) in EXTRAS {
+            for (row, keys) in KEYS.iter().enumerate() {
+                for col in 0..keys.len() {
+                    assert_ne!(spoken_name(ui::action((row, col))), name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alias_calc_a11y_turns_the_library_on_or_off() {
+        use std::ffi::OsStr;
+        assert_eq!(asked(Some(OsStr::new("1"))), Some(true));
+        assert_eq!(asked(Some(OsStr::new("0"))), Some(false));
+        assert_eq!(asked(Some(OsStr::new("yes"))), None);
+        assert_eq!(asked(Some(OsStr::new(""))), None);
+        assert_eq!(asked(None), None);
     }
 
     #[test]
