@@ -1,5 +1,9 @@
 # Headless compositors for ALI-2350's desktop checks (alias-calc repo).
 FROM archlinux:latest
-RUN pacman -Syu --noconfirm --needed sway kwin weston cosmic-comp mesa dbus at-spi2-core python-gobject \
-      wtype wl-clipboard grim libxkbcommon ttf-dejavu >/dev/null 2>&1 && pacman -Scc --noconfirm >/dev/null 2>&1; \
-    useradd -m t
+# Every step must succeed: an image without its compositors would be kept
+# and reused (run builds it only when the tag is missing).
+# at-spi2-core and python-gobject: for a11y/tests/atspi/window in the same
+# image.
+RUN pacman -Syu --noconfirm --needed sway kwin weston cosmic-comp mesa dbus \
+      wtype wl-clipboard grim libxkbcommon ttf-dejavu at-spi2-core python-gobject \
+    && pacman -Scc --noconfirm
