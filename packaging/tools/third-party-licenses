@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Writes the licence notices of every crate built into Alias Calc's binary
+and its screen reader library, for a release tarball (release.yml).
+
+    packaging/tools/third-party-licenses TARGET-TRIPLE > THIRD-PARTY-LICENSES
+
+It reads `cargo metadata` for the workspace's normal dependencies on that
+target. Dev and build dependencies aren't shipped, and neither are proc-macro
+crates or what they use, which run only while compiling. It copies each
+crate's LICENSE*, LICENCE*, COPYING* and NOTICE* files from Cargo's source
+cache, writing each distinct text once with the crates that carry it.
+
+A crate that ships no licence file but offers Apache-2.0 is covered by the
+Apache-2.0 text (packaging/licenses/Apache-2.0.txt, from the SPDX licence
+list), which needs no copyright line. Any other crate without a file stops
+the script with exit 1, so a release never ships with a notice missing.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+NAMES = ("license", "licence", "copying", "notice")
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: third-party-licenses TARGET-TRIPLE")
+    meta = json.loads(
+        subprocess.run(
+            ["cargo", "metadata", "--format-version", "1", "--locked",
+             "--filter-platform", sys.argv[1]],
+            check=True, capture_output=True, text=True,
+        ).stdout
+    )
+    packages = {p["id"]: p for p in meta["packages"]}
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    members = set(meta["workspace_members"])
+
+    # Everything reachable from the workspace through normal dependencies.
+    def proc_macro(pid):
+        return any("proc-macro" in t["kind"] for t in packages[pid]["targets"])
+
+    shipped, todo = set(), list(members)
+    while todo:
+        node = nodes[todo.pop()]
+        for dep in node["deps"]:
+            pid = dep["pkg"]
+            normal = any(k["kind"] is None for k in dep["dep_kinds"])
+            if normal and pid not in shipped and not proc_macro(pid):
+                shipped.add(pid)
+                todo.append(pid)
+    shipped -= members
+
+    apache = Path(__file__).resolve().parent.parent / "licenses" / "Apache-2.0.txt"
+    texts, order, missing, lines = {}, [], [], []
+    for pid in sorted(shipped, key=lambda i: (packages[i]["name"], packages[i]["version"])):
+        p = packages[pid]
+        expr = p.get("license") or "no licence expression"
+        lines.append(f"{p['name']} {p['version']}  {expr}  {p.get('repository') or ''}".rstrip())
+        root = Path(p["manifest_path"]).parent
+        files = sorted(f for f in root.iterdir()
+                       if f.is_file() and f.name.lower().startswith(NAMES))
+        # Only where Apache-2.0 is a choice on its own ("MIT OR Apache-2.0"),
+        # not where it's one of several that all apply ("MIT AND ...").
+        if not files and "Apache-2.0" in expr.split(" OR ") and " AND " not in expr:
+            files = [apache]
+        if not files:
+            missing.append(f"{p['name']} {p['version']}")
+        for f in files:
+            text = f.read_text(encoding="utf-8", errors="replace").rstrip() + "\n"
+            if text not in texts:
+                texts[text] = []
+                order.append(text)
+            texts[text].append(f"{p['name']} {p['version']} ({f.name})")
+    if missing:
+        sys.exit("no licence file in: " + ", ".join(missing))
+
+    out = ["Third-party software in Alias Calc",
+           "",
+           "Alias Calc's binary and libalias_calc_a11y.so contain these crates,",
+           "under these licences:",
+           ""]
+    out += lines
+    out += ["", "Their licence texts follow, each once, with the crates it comes from.",
+            "Where a crate offers a choice of licences, every text it ships is here.", ""]
+    for text in order:
+        out.append("=" * 72)
+        out += texts[text]
+        out.append("=" * 72)
+        out.append(text)
+    sys.stdout.write("\n".join(out))
+
+main()

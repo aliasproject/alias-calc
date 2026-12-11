@@ -10,6 +10,9 @@
 #   BIN=path/to/alias-calc LIB=path/to/libalias_calc_a11y.so ./install.sh
 #                                              (install those, no build)
 #
+# In a release tarball, alias-calc and the library sit beside this script,
+# and those are installed, with no build.
+#
 # PREFIX defaults to ~/.local; DESTDIR, if set, is put in front of every
 # path (for staging), and then no caches are refreshed. The library goes in
 # PREFIX/lib/alias-calc, one of the places src/a11y.rs looks for it.
@@ -91,6 +94,11 @@ uninstall() {
 install_() {
     bin=${BIN:-}
     lib=${LIB:-}
+    # A release tarball: the built files are beside this script.
+    if [ -z "$bin" ] && [ -z "$lib" ] && [ -f "$here/alias-calc" ] && [ -f "$here/$library" ]; then
+        bin=$here/alias-calc
+        lib=$here/$library
+    fi
     # Both or neither: a build would replace a LIB given on its own.
     if [ -n "$lib" ] && [ -z "$bin" ]; then
         say "install.sh: set BIN with LIB (or neither, to build both)" >&2
