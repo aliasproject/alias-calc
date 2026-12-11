@@ -178,6 +178,14 @@ impl Status {
     fn handle(&mut self, msg: Message) -> io::Result<Option<bool>> {
         // Either match: the body needn't be read, as fresh Gets answer it.
         if msg.kind == SIGNAL {
+            // Only the matched changes: the bus also sends every new
+            // connection NameAcquired, which isn't one.
+            if !matches!(
+                msg.member.as_deref(),
+                Some(b"PropertiesChanged" | b"NameOwnerChanged")
+            ) {
+                return Ok(None);
+            }
             if self.pending.is_none() {
                 self.send_ask()?;
             } else {
@@ -637,11 +645,17 @@ mod tests {
     }
 
     /// A signal with no body, as the change matches send.
-    fn signal() -> Vec<u8> {
+    fn signal(member: &str) -> Vec<u8> {
+        let mut f = vec![3, 1, b's', 0];
+        f.extend((member.len() as u32).to_le_bytes());
+        f.extend(member.as_bytes());
+        f.push(0);
         let mut m = vec![b'l', SIGNAL, 1, 1];
         m.extend(0u32.to_le_bytes());
         m.extend(7u32.to_le_bytes());
-        m.extend(0u32.to_le_bytes());
+        m.extend((f.len() as u32).to_le_bytes());
+        m.extend(f);
+        pad(&mut m, 8);
         m
     }
 
@@ -664,7 +678,8 @@ mod tests {
             b.read(&mut got).unwrap_or(0)
         };
         assert_eq!(
-            s.handle(parse(&signal()).unwrap().unwrap().0).unwrap(),
+            s.handle(parse(&signal("PropertiesChanged")).unwrap().unwrap().0)
+                .unwrap(),
             None
         );
         assert_eq!(sent(&mut b), 0, "nothing sent while the Gets are out");
@@ -681,10 +696,16 @@ mod tests {
         assert_eq!(s.pending, Some((7, false)));
     }
 
-    /// A stand-in bus on a fresh socket: it authenticates, then (after
-    /// `delay`) answers the two Gets, serials 4 and 5. With `hang_up` it
+    /// A stand-in bus on a fresh socket: it authenticates, then sends
+    /// each part of `script` after its delay, then hangs up if `close`,
+    /// or holds the connection open as a bus does. With `hang_up` it
     /// closes at once instead.
-    fn fake_bus(name: &str, delay: Duration, on: bool, hang_up: bool) -> SocketAddr {
+    fn fake_bus(
+        name: &str,
+        script: Vec<(Duration, Vec<u8>)>,
+        close: bool,
+        hang_up: bool,
+    ) -> SocketAddr {
         use std::os::unix::net::UnixListener;
         let path = std::env::temp_dir().join(format!(
             "alias-calc-test-{}-{name}.sock",
@@ -692,6 +713,7 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
+        let addr = SocketAddr::from_pathname(&path).unwrap();
         std::thread::spawn(move || {
             let (mut c, _) = listener.accept().unwrap();
             let _ = std::fs::remove_file(&path);
@@ -706,17 +728,20 @@ mod tests {
             }
             c.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")
                 .unwrap();
-            std::thread::sleep(delay);
-            c.write_all(&reply(4, false)).unwrap();
-            c.write_all(&reply(5, on)).unwrap();
-            // Hold the connection open, as a bus does.
-            std::thread::sleep(Duration::from_secs(2));
+            for (delay, bytes) in script {
+                std::thread::sleep(delay);
+                c.write_all(&bytes).unwrap();
+            }
+            if !close {
+                std::thread::sleep(Duration::from_secs(2));
+            }
         });
-        SocketAddr::from_pathname(std::env::temp_dir().join(format!(
-            "alias-calc-test-{}-{name}.sock",
-            std::process::id()
-        )))
-        .unwrap()
+        addr
+    }
+
+    /// The Gets' answers, serials 4 and 5 (after Hello and two AddMatches).
+    fn answers(first: bool, second: bool) -> Vec<u8> {
+        [reply(4, first), reply(5, second)].concat()
     }
 
     fn wait_for_change(status: &mut Status) -> Option<bool> {
@@ -740,7 +765,12 @@ mod tests {
     /// up startup no longer than that, and is still heard.
     #[test]
     fn a_slow_bus_is_off_for_now_then_heard() {
-        let addr = fake_bus("slow", TIMEOUT * 3, true, false);
+        let addr = fake_bus(
+            "slow",
+            vec![(TIMEOUT * 3, answers(false, true))],
+            false,
+            false,
+        );
         let start = Instant::now();
         let (mut status, on) = Status::connect_any(vec![addr]).expect("connected");
         let took = start.elapsed();
@@ -752,10 +782,54 @@ mod tests {
     /// A bus that fails on one address doesn't stop the next being tried.
     #[test]
     fn a_failing_address_moves_on_to_the_next() {
-        let dead = fake_bus("dead", Duration::ZERO, false, true);
-        let live = fake_bus("live", Duration::ZERO, true, false);
+        let dead = fake_bus("dead", vec![], false, true);
+        let live = fake_bus(
+            "live",
+            vec![(Duration::ZERO, answers(false, true))],
+            false,
+            false,
+        );
         let (_, on) = Status::connect_any(vec![dead, live]).expect("the second address");
         assert!(on);
+    }
+
+    /// The bus's NameAcquired, sent to every new connection before the
+    /// answers, isn't a change: no second round of Gets.
+    #[test]
+    fn name_acquired_isnt_a_change() {
+        let first = [signal("NameAcquired"), answers(false, false)].concat();
+        let addr = fake_bus("acquired", vec![(Duration::ZERO, first)], false, false);
+        let (status, on) = Status::connect_any(vec![addr]).expect("connected");
+        assert!(!on);
+        assert_eq!(status.pending, None, "asked again for NameAcquired");
+    }
+
+    /// A change that arrives with the first answers is handled before
+    /// connect returns: the fd won't poll readable for it again. Here the
+    /// bus has the fresh answers (serials 6 and 7) ready too.
+    #[test]
+    fn a_change_read_in_with_the_answers_is_handled() {
+        let all = [
+            answers(false, false),
+            signal("PropertiesChanged"),
+            reply(6, true),
+            reply(7, false),
+        ]
+        .concat();
+        let addr = fake_bus("drain", vec![(Duration::ZERO, all)], false, false);
+        let (_, on) = Status::connect_any(vec![addr]).expect("connected");
+        assert!(on);
+    }
+
+    /// An "on" read just before the bus hangs up still counts: here a
+    /// slow bus answers after connect gave up waiting, then goes away.
+    #[test]
+    fn an_on_then_a_hang_up_still_counts() {
+        let script = vec![(TIMEOUT * 3, answers(false, true))];
+        let addr = fake_bus("hangup", script, true, false);
+        let (mut status, on) = Status::connect_any(vec![addr]).expect("connected");
+        assert!(!on);
+        assert_eq!(wait_for_change(&mut status), Some(true));
     }
 
     /// Either property on is on; both replies are needed first.
