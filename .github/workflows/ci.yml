@@ -79,14 +79,14 @@ jobs:
       - run: packaging/tools/third-party-licenses x86_64-unknown-linux-gnu > /dev/null
       - name: Scripts parse
         run: |
-          python3 -m py_compile bench/calcbench.py a11y/tests/atspi/*.py
+          python3 -m py_compile bench/calcbench.py a11y/tests/atspi/*.py tests/frame/*.py
           python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' packaging/tools/third-party-licenses
           bash -n bench/run
           for script in isolate library run status window window-session; do
             bash -n "a11y/tests/atspi/$script"
           done
           sh -n install.sh
-          for script in packaging/desktops/run packaging/desktops/inside; do bash -n "$script"; done
+          for script in packaging/desktops/run packaging/desktops/inside tests/frame/run tests/frame/inside; do bash -n "$script"; done
       # A staged install and uninstall of the release build, as the
       # PKGBUILD does it, and the installed desktop entry checked.
       - name: Install and uninstall

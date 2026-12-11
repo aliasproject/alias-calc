@@ -61,7 +61,7 @@ impl Color {
         0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
     }
 
-    const fn pixel(self) -> [u8; 4] {
+    pub(crate) const fn pixel(self) -> [u8; 4] {
         [self.b, self.g, self.r, 0xff]
     }
 }
@@ -138,6 +138,41 @@ impl<'a> Canvas<'a> {
                 let distance = outside + inside - r;
                 let coverage = (0.5 - distance).clamp(0.0, 1.0);
                 blend(dst, pixel, (coverage * 255.0).round() as u32);
+            }
+        }
+    }
+
+    /// Draws a straight line `width` wide from `a` to `b`, with flat ends,
+    /// anti-aliased. All values are in pixels and may be fractional.
+    pub fn line(&mut self, a: (f32, f32), b: (f32, f32), width: f32, color: Color) {
+        let pixel = color.pixel();
+        let half = width / 2.0;
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length = (dx * dx + dy * dy).sqrt();
+        if length == 0.0 || width <= 0.0 {
+            return;
+        }
+        let (ux, uy) = (dx / length, dy / length);
+        let x0 = ((a.0.min(b.0) - half).floor().max(0.0)) as usize;
+        let y0 = ((a.1.min(b.1) - half).floor().max(0.0)) as usize;
+        let x1 = ((a.0.max(b.0) + half).ceil().max(0.0) as usize).min(self.width);
+        let y1 = ((a.1.max(b.1) + half).ceil().max(0.0) as usize).min(self.height);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let (qx, qy) = (px as f32 + 0.5 - a.0, py as f32 + 0.5 - a.1);
+                // Distance along the line and across it.
+                let along = qx * ux + qy * uy;
+                let across = (qy * ux - qx * uy).abs();
+                let coverage = ((half + 0.5 - across).clamp(0.0, 1.0))
+                    * ((along + 0.5).clamp(0.0, 1.0))
+                    * ((length - along + 0.5).clamp(0.0, 1.0));
+                if coverage > 0.0 {
+                    blend(
+                        &mut self.px[py * self.width + px],
+                        pixel,
+                        (coverage * 255.0).round() as u32,
+                    );
+                }
             }
         }
     }

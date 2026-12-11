@@ -1,0 +1,44 @@
+#!/bin/bash
+# Checks the title bar the app draws where the compositor draws no frame,
+# in throwaway Arch containers with their own XDG_RUNTIME_DIR, session bus
+# and accessibility bus: never the live desktop. For each of weston, mutter
+# (GNOME's compositor, headless) and sway, it reports whether the app drew
+# its bar and at what size, then drives the bar's buttons through AT-SPI
+# by name (tests/frame/atspi.py): focus, Maximise, Restore and Close.
+# Screenshots land in OUT/weston.png and OUT/sway.png.
+#
+#   tests/frame/run DIR [OUT]                    DIR holds alias-calc and
+#                                                libalias_calc_a11y.so
+#   tests/frame/run DIR [OUT] --bench BASELINE   also times 10 launches
+#                                                (tests/frame/bench.py) of
+#                                                BASELINE, an alias-calc
+#                                                from before, and of DIR's
+#
+# Needs Docker. The image is built on first use and when the Dockerfile
+# changes. --cap-add SYS_NICE: sway carries cap_sys_nice.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+# Arguments: DIR, then optionally OUT, and --bench BASELINE anywhere after DIR.
+dir= out= baseline=
+while (($#)); do
+  case $1 in
+    --bench) baseline=$(realpath "${2:?--bench needs a baseline binary}"); shift 2 ;;
+    *) if [[ -z $dir ]]; then dir=$(realpath "$1"); else out=$1; fi; shift ;;
+  esac
+done
+[[ $dir ]] || { echo "usage: tests/frame/run DIR [OUT] [--bench BASELINE]" >&2; exit 2; }
+out=$(realpath -m "${out:-${XDG_CACHE_HOME:-$HOME/.cache}/alias-calc-frame}")
+mkdir -p "$out"
+image=alias-calc-frame:$(sha256sum "$here/Dockerfile" | cut -c1-12)
+docker image inspect "$image" >/dev/null 2>&1 || docker build -t "$image" "$here"
+w=$(mktemp -d "$out/w.XXXX")
+trap 'rm -rf "$w"; docker run --rm -v "$out":/out "$image" chown -R "$(id -u):$(id -g)" /out' EXIT
+cp "$dir/alias-calc" "$dir/libalias_calc_a11y.so" "$here/inside" "$here/bench.py" "$here/atspi.py" "$w/"
+[[ $baseline ]] && cp "$baseline" "$w/baseline"
+status=0
+for c in weston mutter sway; do
+  echo "== $c"
+  docker run --rm --cap-add SYS_NICE -v "$w":/w:ro -v "$out":/out "$image" \
+    /w/inside "$c" ${baseline:+bench} || status=1
+done
+exit $status
