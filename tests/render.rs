@@ -78,3 +78,16 @@ fn a_bad_theme_or_path_exits_3() {
     let run = alias_calc(&["--render", "x.png", "--theme", "/nonexistent.toml"]);
     assert_eq!(run.status.code(), Some(3), "{run:?}");
 }
+
+#[test]
+fn renders_the_title_bar_on_top() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let out = dir.join("render-frame.png");
+    let run = alias_calc(&["--render", out.to_str().unwrap(), "--frame"]);
+    assert!(run.status.success(), "{run:?}");
+    // The calculator keeps its default 320x480 below the 44 px bar.
+    assert_eq!(png_size(&std::fs::read(&out).unwrap()), (320, 524));
+    // --frame belongs to --render.
+    let run = alias_calc(&["--keys", "1", "--frame"]);
+    assert_eq!(run.status.code(), Some(2), "{run:?}");
+}

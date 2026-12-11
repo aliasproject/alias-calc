@@ -15,6 +15,7 @@ mod render;
 mod status;
 mod textsize;
 mod theme;
+mod titlebar;
 mod tokens;
 mod trace;
 mod ui;

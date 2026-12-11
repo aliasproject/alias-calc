@@ -28,6 +28,8 @@ use smithay_client_toolkit::reexports::client::protocol::{
     wl_seat, wl_shm, wl_surface,
 };
 use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
+use smithay_client_toolkit::reexports::csd_frame::WindowManagerCapabilities;
+use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers, RepeatInfo,
@@ -38,7 +40,7 @@ use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::window::{
-    Window, WindowConfigure, WindowDecorations, WindowHandler,
+    DecorationMode, Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
 use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
@@ -59,10 +61,11 @@ use crate::clipboard::{self, Paste, Progress};
 use crate::desktop::{Desktop, Settings};
 use crate::engine::{Calc, Key, Op};
 use crate::input;
-use crate::render::{Canvas, Fonts};
+use crate::render::Fonts;
 use crate::status::Status;
 use crate::textsize;
 use crate::theme;
+use crate::titlebar::{self, Bar, Edge, Hit};
 use crate::tokens::{motion, size};
 use crate::trace;
 use crate::ui::{self, Palette, View};
@@ -97,8 +100,37 @@ const DEFAULT_REPEAT: (Duration, Duration) = (motion::REPEAT_DELAY, motion::REPE
 /// How long "Copied" shows after a copy.
 const NOTICE_TIME: Duration = motion::NOTICE_TIME;
 
-/// The left mouse button (linux/input-event-codes.h BTN_LEFT).
+/// The left and right mouse buttons (linux/input-event-codes.h).
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+
+/// The xdg-shell edge for a title bar resize.
+fn resize_edge(edge: Edge) -> ResizeEdge {
+    match edge {
+        Edge::Top => ResizeEdge::Top,
+        Edge::Bottom => ResizeEdge::Bottom,
+        Edge::Left => ResizeEdge::Left,
+        Edge::Right => ResizeEdge::Right,
+        Edge::TopLeft => ResizeEdge::TopLeft,
+        Edge::TopRight => ResizeEdge::TopRight,
+        Edge::BottomLeft => ResizeEdge::BottomLeft,
+        Edge::BottomRight => ResizeEdge::BottomRight,
+    }
+}
+
+/// The cursor that shows where a drag would resize from.
+fn resize_shape(edge: Edge) -> Shape {
+    match edge {
+        Edge::Top => Shape::NResize,
+        Edge::Bottom => Shape::SResize,
+        Edge::Left => Shape::WResize,
+        Edge::Right => Shape::EResize,
+        Edge::TopLeft => Shape::NwResize,
+        Edge::TopRight => Shape::NeResize,
+        Edge::BottomLeft => Shape::SwResize,
+        Edge::BottomRight => Shape::SeResize,
+    }
+}
 
 /// The built-in palette the desktop asks for: light, or dark otherwise.
 fn built_in(desktop: Settings) -> Palette {
@@ -222,6 +254,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         text_scale,
         focus: None,
         focus_visible: false,
+        bar: None,
+        bar_hover: None,
+        bar_down: None,
+        bar_focus: None,
+        pointer_serial: None,
+        shape: None,
         access: None,
         status: None,
         desktop,
@@ -496,6 +534,20 @@ struct App {
     /// first Tab or arrow until the next click).
     focus: Option<(usize, usize)>,
     focus_visible: bool,
+    /// The title bar the app draws where the compositor draws no frame, as
+    /// last configured (crate::titlebar); None where the compositor draws
+    /// one.
+    bar: Option<Bar>,
+    /// The bar's button under the pointer, and the one the left button
+    /// went down on.
+    bar_hover: Option<titlebar::Button>,
+    bar_down: Option<titlebar::Button>,
+    /// The bar's button with keyboard focus; while it has it, no key does.
+    bar_focus: Option<titlebar::Button>,
+    /// The serial of the pointer's last enter, which setting the cursor
+    /// needs, and the cursor set since.
+    pointer_serial: Option<u32>,
+    shape: Option<Shape>,
     /// The screen reader bridge, only when one is running (crate::a11y).
     access: Option<Access>,
     /// While accessibility is off: the session bus connection that hears
@@ -715,8 +767,14 @@ impl App {
             // the ring, on the key, so its next move starts there.
             a11y::Request::Press(a11y::Target::Key(cell)) => {
                 self.focus = Some(cell);
+                self.bar_focus = None;
                 self.focus_visible = true;
                 self.press(ui::action(cell));
+            }
+            a11y::Request::Press(a11y::Target::Frame(button)) => {
+                self.bar_focus = Some(button);
+                self.focus_visible = true;
+                self.bar_action(button);
             }
             // The buttons that aren't drawn leave focus where it is.
             a11y::Request::Press(a11y::Target::Power) => self.press(Key::Op(Op::Pow)),
@@ -730,7 +788,15 @@ impl App {
             a11y::Request::Press(a11y::Target::Paste) => self.paste(),
             a11y::Request::Focus(cell) => {
                 self.focus = Some(cell);
+                self.bar_focus = None;
                 self.focus_visible = true;
+            }
+            a11y::Request::FocusFrame(button) => {
+                self.bar_focus = Some(button);
+                self.focus_visible = true;
+                if trace::on() {
+                    trace::mark(&format!("screen reader focus: {button:?}"));
+                }
             }
         }
         // Each answer, even to a press that changed nothing, sends the tree.
@@ -740,20 +806,45 @@ impl App {
 
     /// Sends the screen reader what's on screen now.
     fn update_a11y(&mut self) {
-        let Some(access) = &mut self.access else {
+        if self.access.is_none() {
             return;
-        };
+        }
         let size = (self.size.0 as f32, self.size.1 as f32);
         let expression = self.calc.expression();
         let display = self.calc.display();
+        // The keys sit below the bar.
+        let bar_height = self.bar_height();
+        let mut keys = ui::key_rects(&self.fonts, self.content_size(), self.text_scale);
+        for key in keys.iter_mut().flatten() {
+            key.1 += bar_height;
+        }
+        let mut frame = [(titlebar::Button::Close, "", (0.0, 0.0, 0.0, 0.0)); 3];
+        let mut shown = 0;
+        if let Some(bar) = self.bar {
+            for button in bar.buttons() {
+                if let Some(rect) = bar.rect(button, size.0, self.text_scale) {
+                    frame[shown] = (button, bar.name(button), rect);
+                    shown += 1;
+                }
+            }
+        }
+        // The focus a screen reader hears is the one drawn.
+        let focus = match (self.focus_visible, self.bar_focus) {
+            (false, _) => None,
+            (true, Some(button)) => Some(a11y::Target::Frame(button)),
+            (true, None) => self.focus.map(a11y::Target::Key),
+        };
+        let Some(access) = &mut self.access else {
+            return;
+        };
         access.update(&a11y::State {
             expression: &expression,
             display: &display,
             notice: self.notice_until.map(|_| "Copied"),
             error: self.calc.is_error(),
-            // The focus a screen reader hears is the one drawn.
-            focus: self.focus.filter(|_| self.focus_visible),
-            keys: ui::key_rects(&self.fonts, size, self.text_scale),
+            focus,
+            keys,
+            frame: &frame[..shown],
             size,
         });
     }
@@ -771,7 +862,7 @@ impl App {
         let text_scale = text_scale(self.desktop_settings);
         if text_scale != self.text_scale {
             self.text_scale = text_scale;
-            self.window.set_min_size(Some(scaled(MIN_SIZE, text_scale)));
+            self.window.set_min_size(Some(self.min_size()));
             self.dirty = true;
             trace::mark("text size changed");
         }
@@ -817,16 +908,80 @@ impl App {
 
     /// The button under the pointer, if any.
     fn button_under_pointer(&self) -> Option<(usize, usize)> {
-        let (w, h) = self.size;
         let (x, y) = self.mouse_at;
-        let scale = self.pixel_size().0 as f32 / w as f32;
+        // The calculator is laid out below the bar.
+        let y = y as f32 - self.bar_height();
+        if y < 0.0 {
+            return None;
+        }
+        let scale = self.pixel_size().0 as f32 / self.size.0 as f32;
         ui::hit_test(
             &self.fonts,
-            (w as f32, h as f32),
+            self.content_size(),
             scale,
+            self.text_scale,
+            (x as f32, y),
+        )
+    }
+
+    /// The title bar's height in logical pixels: 0 without one.
+    fn bar_height(&self) -> f32 {
+        match self.bar {
+            Some(_) => titlebar::height(self.text_scale),
+            None => 0.0,
+        }
+    }
+
+    /// The calculator's logical size: the window less the bar.
+    fn content_size(&self) -> (f32, f32) {
+        (
+            self.size.0 as f32,
+            (self.size.1 as f32 - self.bar_height()).max(1.0),
+        )
+    }
+
+    /// The smallest the window goes: the calculator's minimum, plus the
+    /// bar when there is one.
+    fn min_size(&self) -> (u32, u32) {
+        let (w, h) = scaled(MIN_SIZE, self.text_scale);
+        (w, h + self.bar_height().round() as u32)
+    }
+
+    /// What of the bar, or the window's edges, is under the pointer.
+    fn bar_hit(&self) -> Option<Hit> {
+        let (x, y) = self.mouse_at;
+        self.bar?.hit(
+            (self.size.0 as f32, self.size.1 as f32),
             self.text_scale,
             (x as f32, y as f32),
         )
+    }
+
+    /// Does what a title bar button says.
+    fn bar_action(&mut self, button: titlebar::Button) {
+        match button {
+            titlebar::Button::Minimise => self.window.set_minimized(),
+            titlebar::Button::Maximise if self.bar.is_some_and(|b| b.maximized) => {
+                self.window.unset_maximized()
+            }
+            titlebar::Button::Maximise => self.window.set_maximized(),
+            titlebar::Button::Close => self.exit = true,
+        }
+        self.dirty = true;
+    }
+
+    /// Moves keyboard focus and shows it (crate::titlebar::move_focus).
+    fn move_focus(&mut self, how: ui::Move) {
+        let focus = titlebar::Focus {
+            key: self.focus,
+            button: self.bar_focus,
+            showing: self.focus_visible,
+        };
+        let moved = titlebar::move_focus(self.bar.as_ref(), focus, how);
+        self.focus = moved.key;
+        self.bar_focus = moved.button;
+        self.focus_visible = true;
+        self.dirty = true;
     }
 
     /// The buffer's size in pixels for the current logical size and scale.
@@ -890,18 +1045,27 @@ impl App {
             display: &display,
             pressed,
             notice: self.notice_until.map(|_| "Copied"),
-            focus: self.focus.filter(|_| self.focus_visible),
+            focus: self
+                .focus
+                .filter(|_| self.focus_visible && self.bar_focus.is_none()),
             text_scale: self.text_scale,
         };
-        let mut canvas = Canvas::new(canvas, pw as usize, ph as usize);
+        let looks = titlebar::Looks {
+            hover: self.bar_hover,
+            // Drawn held only while the pointer is still on it.
+            pressed: self.bar_down.filter(|&b| self.bar_hover == Some(b)),
+            focus: self.bar_focus.filter(|_| self.focus_visible),
+        };
         let logical = (self.size.0 as f32, self.size.1 as f32);
-        ui::draw(
-            &mut canvas,
+        titlebar::draw_window(
+            canvas,
+            (pw as usize, ph as usize),
             &mut self.fonts,
             &self.palette,
             &view,
             logical,
             scale,
+            self.bar.as_ref().map(|bar| (bar, looks)),
         );
 
         let surface = self.window.wl_surface();
@@ -997,9 +1161,59 @@ impl WindowHandler for App {
         if !self.configured {
             trace::mark("configured");
         }
+        // No xdg-decoration (GNOME, weston), or a compositor that answers
+        // client-side: the app draws its own title bar.
+        let before = self.bar;
+        self.bar = (configure.decoration_mode == DecorationMode::Client).then(|| Bar {
+            can_minimise: configure
+                .capabilities
+                .contains(WindowManagerCapabilities::MINIMIZE),
+            can_maximise: configure
+                .capabilities
+                .contains(WindowManagerCapabilities::MAXIMIZE),
+            maximized: configure.is_maximized(),
+            active: configure.is_activated(),
+            resizable: !(configure.is_maximized()
+                || configure.is_fullscreen()
+                || configure.is_tiled()),
+        });
+        let bar_px = titlebar::height(self.text_scale).round() as u32;
+        // A height that's ours keeps the calculator's: the bar comes on top.
+        let ours = |h: u32| match (before.is_some(), self.bar.is_some()) {
+            (false, true) => h + bar_px,
+            (true, false) => h.saturating_sub(bar_px),
+            _ => h,
+        };
+        if before.is_some() != self.bar.is_some() {
+            self.window.set_min_size(Some(self.min_size()));
+            trace::mark(if self.bar.is_some() {
+                "drawing the title bar"
+            } else {
+                "the compositor draws the frame"
+            });
+        }
+        // A button that's gone can't keep focus or hover.
+        if let Some(bar) = self.bar {
+            let shown = |b: Option<titlebar::Button>| b.filter(|&b| bar.buttons().any(|s| s == b));
+            if self.bar_focus.is_some() && shown(self.bar_focus).is_none() {
+                self.bar_focus = None;
+                self.focus = Some((0, 0));
+            }
+            self.bar_hover = shown(self.bar_hover);
+            self.bar_down = shown(self.bar_down);
+        } else {
+            if self.bar_focus.take().is_some() {
+                self.focus = Some((0, 0));
+            }
+            self.bar_hover = None;
+            self.bar_down = None;
+        }
         // Each axis the compositor leaves at 0 is ours to choose.
         let w = configure.new_size.0.map_or(self.size.0, |w| w.get());
-        let h = configure.new_size.1.map_or(self.size.1, |h| h.get());
+        let h = configure
+            .new_size
+            .1
+            .map_or_else(|| ours(self.size.1), |h| h.get());
         self.size = (w.max(1), h.max(1));
         self.configured = true;
         // Every configure needs a commit to answer it, even when the size
@@ -1156,15 +1370,17 @@ impl KeyboardHandler for App {
             _ => None,
         };
         if let Some(how) = movement {
-            // The first press only shows where focus is (the last key
-            // clicked, else the first key); later presses move it.
-            self.focus = Some(match (self.focus_visible, self.focus) {
-                (true, from) => ui::move_focus(from, how),
-                (false, Some(cell)) => cell,
-                (false, None) => ui::move_focus(None, how),
-            });
-            self.focus_visible = true;
-            self.dirty = true;
+            self.move_focus(how);
+            return;
+        }
+        // On the title bar, Space and Enter press the focused button.
+        if let Some(button) = self.bar_focus.filter(|_| self.focus_visible)
+            && matches!(
+                event.keysym,
+                Keysym::space | Keysym::Return | Keysym::KP_Enter
+            )
+        {
+            self.bar_action(button);
             return;
         }
         let key = if event.keysym == Keysym::space {
@@ -1274,17 +1490,76 @@ impl PointerHandler for App {
                 continue;
             }
             let before = self.pressed_button();
+            let bar_before = (self.bar_hover, self.bar_down);
             self.mouse_at = event.position;
+            let hit = self.bar_hit();
+            self.bar_hover = match hit {
+                Some(Hit::Button(button)) => Some(button),
+                _ => None,
+            };
             match event.kind {
                 PointerEventKind::Enter { serial } => {
                     self.input_serial = Some(serial);
-                    if let Some(cursor) = &self.cursor {
-                        cursor.set_shape(serial, Shape::Default);
-                    }
+                    self.pointer_serial = Some(serial);
+                    // A new enter needs the cursor set again.
+                    self.shape = None;
                 }
                 // A press that leaves without a release (the compositor
-                // took the pointer) is over.
-                PointerEventKind::Leave { .. } => self.mouse_down = None,
+                // took the pointer, or a move or resize began) is over.
+                PointerEventKind::Leave { .. } => {
+                    self.mouse_down = None;
+                    self.bar_down = None;
+                    self.bar_hover = None;
+                    self.pointer_serial = None;
+                }
+                // On the bar or the window's edges: a button, a move or a
+                // resize, which the compositor runs from here.
+                PointerEventKind::Press {
+                    button: BTN_LEFT,
+                    serial,
+                    ..
+                } if hit.is_some() => {
+                    self.input_serial = Some(serial);
+                    self.end_notice();
+                    match (hit, &self.input_seat) {
+                        (Some(Hit::Button(button)), _) => self.bar_down = Some(button),
+                        (Some(Hit::Title), Some(seat)) => self.window.move_(seat, serial),
+                        (Some(Hit::Edge(edge)), Some(seat)) => {
+                            self.window.resize(seat, serial, resize_edge(edge))
+                        }
+                        _ => {}
+                    }
+                    // As on a key, a click hides the ring.
+                    if self.focus_visible && self.access.is_none() {
+                        self.focus_visible = false;
+                        self.dirty = true;
+                    }
+                }
+                PointerEventKind::Press {
+                    button: BTN_RIGHT,
+                    serial,
+                    ..
+                } if hit == Some(Hit::Title) => {
+                    self.input_serial = Some(serial);
+                    if let Some(seat) = &self.input_seat {
+                        let (x, y) = self.mouse_at;
+                        self.window
+                            .show_window_menu(seat, serial, (x as i32, y as i32));
+                    }
+                }
+                PointerEventKind::Release {
+                    button: BTN_LEFT,
+                    serial,
+                    ..
+                } if self.bar_down.is_some() => {
+                    self.input_serial = Some(serial);
+                    // As on a key, it counts only if it ends where it began.
+                    if let Some(button) = self.bar_down.take()
+                        && self.bar_hover == Some(button)
+                    {
+                        self.bar_action(button);
+                    }
+                }
                 PointerEventKind::Press {
                     button: BTN_LEFT,
                     serial,
@@ -1300,6 +1575,7 @@ impl PointerHandler for App {
                     // focused (the drawn focus) stays on the key.
                     if let Some(cell) = self.mouse_down {
                         self.focus = Some(cell);
+                        self.bar_focus = None;
                         if self.access.is_some() && !self.focus_visible {
                             self.focus_visible = true;
                             self.dirty = true;
@@ -1324,6 +1600,22 @@ impl PointerHandler for App {
                     }
                 }
                 _ => {}
+            }
+            // The cursor: a resize arrow on the edges, else the default.
+            if !matches!(event.kind, PointerEventKind::Leave { .. })
+                && let (Some(cursor), Some(serial)) = (&self.cursor, self.pointer_serial)
+            {
+                let shape = match hit {
+                    Some(Hit::Edge(edge)) => resize_shape(edge),
+                    _ => Shape::Default,
+                };
+                if self.shape != Some(shape) {
+                    cursor.set_shape(serial, shape);
+                    self.shape = Some(shape);
+                }
+            }
+            if (self.bar_hover, self.bar_down) != bar_before {
+                self.dirty = true;
             }
             let after = self.pressed_button();
             if before != after {

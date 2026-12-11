@@ -124,6 +124,10 @@ pub mod type_scale {
         /// ÷ × − + = at KEY_SIZE × 1.3, since JetBrains Mono draws operators small next to its digits; 28.8 at the default window, from the half-height cap.
         pub const OPERATOR_LABEL: f32 = 31.2;
         pub const OPERATOR_LABEL_WEIGHT: f32 = 400.0;
+
+        /// The window title in the title bar the app draws where the compositor draws no frame (src/titlebar.rs): foreground, or muted while the window is inactive.
+        pub const TITLE: f32 = 14.0;
+        pub const TITLE_WEIGHT: f32 = 400.0;
     }
 }
 
@@ -161,6 +165,18 @@ pub mod size {
 
     /// The smallest a key gets either way (MIN_KEY): the house touch-target rule. Also every website control's minimum height.
     pub const KEY_MIN: f32 = 44.0;
+
+    /// The title bar the app draws where the compositor draws no frame (GNOME, weston): its height, and each button's width and height, at key-min (src/titlebar.rs). Scaled with the text size.
+    pub const TITLE_BAR: f32 = 44.0;
+
+    /// The side of the title bar's button glyphs, drawn as lines: Minimise's bar, Maximise's square, Close's cross (src/titlebar.rs). Scaled with the text size.
+    pub const TITLE_BAR_GLYPH: f32 = 10.0;
+
+    /// The width of the glyphs' lines, rounded to whole pixels at the window's scale.
+    pub const TITLE_BAR_STROKE: f32 = 1.5;
+
+    /// How far in from the window's edge a drag resizes it, where the app draws its own frame (src/titlebar.rs). Inside window-padding, so it never covers a key.
+    pub const RESIZE_EDGE: f32 = 6.0;
 
     /// The focus ring's width, in foreground (FOCUS_WIDTH); the same on the website.
     pub const FOCUS_WIDTH: f32 = 2.0;

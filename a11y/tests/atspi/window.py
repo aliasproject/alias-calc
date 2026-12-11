@@ -102,15 +102,18 @@ finally:
 buttons = [n for n in nodes if n.get_role() == BUTTON]
 labels = [n for n in nodes if n.get_role() == Atspi.Role.LABEL]
 names = [b.get_name() for b in buttons]
-if len(buttons) != 23:
-    fail(f"{len(buttons)} buttons, not 23 (20 keys, Power, Copy, Paste): {names}")
+# weston draws no window frames, so the app draws its own title bar, whose
+# buttons follow the keypad's (src/titlebar.rs).
+BAR = ["Minimise", "Maximise", "Close"]
+if len(buttons) != 26 or names[23:] != BAR:
+    fail(f"{len(buttons)} buttons, not 26 (20 keys, Power, Copy, Paste, then {BAR}): {names}")
 if len(labels) != 3:
     fail(f"{len(labels)} labels, not 3 (expression, result, status)")
 if not all(names) or len(set(names)) != len(names):
     fail(f"button names are empty or repeat: {names}")
 focusable = [b for b in buttons if b.get_state_set().contains(Atspi.StateType.FOCUSABLE)]
-if len(focusable) != 20:
-    fail(f"{len(focusable)} focusable buttons, not the keypad's 20")
+if len(focusable) != 23:
+    fail(f"{len(focusable)} focusable buttons, not the keypad's 20 and the title bar's 3")
 print(f"ok: {len(buttons)} named buttons, {len(focusable)} focusable, {len(labels)} labels")
 
 by_name = dict(zip(names, buttons))

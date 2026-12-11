@@ -1,10 +1,7 @@
 """Times launches inside tests/frame/run's container: wall time from spawn
-to the first "frame committed" trace line (the helper's, when it takes
-over), and resident memory 1 s in. 10 launches per case, median and range.
-Cases: the baseline binary (before the helper), alias-calc with the helper
-installed (which points libdecor at its cairo plugin), the same with
-libdecor's own choice (its GTK plugin, where GTK is installed), and
-alias-calc with ALIAS_CALC_LIBDECOR=0."""
+to the first "frame committed" trace line, and resident memory 1 s in. 10
+launches per case, median and range. Cases: the baseline binary (from
+before the title bar) and the binary under test."""
 
 import os
 import shutil
@@ -40,17 +37,15 @@ def main():
     os.makedirs("/tmp/base", exist_ok=True)
     shutil.copy("/w/baseline", "/tmp/base/alias-calc")
     env = dict(os.environ, ALIAS_CALC_TRACE="1")
+    env.pop("ALIAS_CALC_A11Y", None)
     cases = [
-        ("before (no helper)", ["/tmp/base/alias-calc"], env),
-        ("after, helper installed (cairo)", ["/tmp/app/alias-calc"], env),
-        ("after, helper, libdecor's choice (GTK)", ["/tmp/app/alias-calc"],
-         dict(env, LIBDECOR_PLUGIN_DIR="/usr/lib/libdecor/plugins-1")),
-        ("after, ALIAS_CALC_LIBDECOR=0", ["/tmp/app/alias-calc"], dict(env, ALIAS_CALC_LIBDECOR="0")),
+        ("before", ["/tmp/base/alias-calc"]),
+        ("after", ["/tmp/app/alias-calc"]),
     ]
-    for name, cmd, e in cases:
+    for name, cmd in cases:
         firsts, rsss = [], []
         for _ in range(RUNS):
-            f, r = launch(cmd, e)
+            f, r = launch(cmd, env)
             firsts.append(f)
             rsss.append(r)
         ok = [f for f in firsts if f is not None]

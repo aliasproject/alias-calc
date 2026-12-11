@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use rustix::event::{EventfdFlags, eventfd};
 
 use crate::engine::{Key, Op};
+use crate::titlebar::Button as FrameButton;
 use crate::ui::{self, KEYS};
 
 /// Whether `ALIAS_CALC_A11Y` decides: 1 loads the library, 0 keeps it
@@ -47,6 +48,8 @@ pub enum Request {
     Press(Target),
     /// Move keyboard focus to the key.
     Focus((usize, usize)),
+    /// Move keyboard focus to a button on the title bar the app draws.
+    FocusFrame(FrameButton),
 }
 
 /// A button in the tree: a key on the keypad, or an action the keypad
@@ -60,6 +63,9 @@ pub enum Target {
     Copy,
     /// Ctrl+V.
     Paste,
+    /// A button on the title bar the app draws where the compositor draws
+    /// no frame (crate::titlebar).
+    Frame(FrameButton),
 }
 
 /// The buttons after the keypad's, in this order, with no bounds: they
@@ -70,6 +76,10 @@ const EXTRAS: [(Target, &str); 3] = [
     (Target::Paste, "Paste"),
 ];
 
+/// A title bar button in the tree: the button, its name and its
+/// rectangle (x, y, width, height) in logical pixels.
+pub type FrameEntry = (FrameButton, &'static str, (f32, f32, f32, f32));
+
 /// What the screen reader is told.
 pub struct State<'a> {
     pub expression: &'a str,
@@ -78,10 +88,14 @@ pub struct State<'a> {
     pub notice: Option<&'a str>,
     /// Whether the result is an error.
     pub error: bool,
-    /// The focused key, if any; otherwise the window has focus.
-    pub focus: Option<(usize, usize)>,
+    /// The focused button, if any; otherwise the window has focus. Only a
+    /// key or a frame button can have it.
+    pub focus: Option<Target>,
     /// Each key's rectangle (x, y, width, height) in logical pixels.
     pub keys: [[(f32, f32, f32, f32); 4]; 5],
+    /// The title bar's buttons, when the app draws one: each with its name
+    /// and rectangle, in Tab order. They follow the extras in the tree.
+    pub frame: &'a [FrameEntry],
     pub size: (f32, f32),
 }
 
@@ -261,7 +275,13 @@ pub struct Access {
     library: Library,
     bridge: *mut Bridge,
     wake: OwnedFd,
+    /// The frame buttons last sent, so a request's index finds its button.
+    frame: Frame,
 }
+
+/// The frame buttons in the tree, in order: the first `.1` of `.0`.
+type Frame = ([FrameButton; FRAME_MAX], usize);
+const FRAME_MAX: usize = 3;
 
 impl Access {
     /// Loads the library and starts the bridge. `None`, with the reason on
@@ -280,6 +300,7 @@ impl Access {
                 library,
                 bridge,
                 wake,
+                frame: ([FrameButton::Close; FRAME_MAX], 0),
             })
         })();
         started
@@ -301,11 +322,12 @@ impl Access {
             let mut button = 0u32;
             // SAFETY: a live bridge and a writable u32.
             let kind = unsafe { (self.library.next)(self.bridge, &mut button) };
-            let target = target_of_button(button as usize);
+            let target = target_of_button(button as usize, &self.frame.0[..self.frame.1]);
             requests.push(match (kind, target) {
                 (REQUEST_TREE, _) => Request::Tree,
                 (REQUEST_PRESS, Some(target)) => Request::Press(target),
                 (REQUEST_FOCUS, Some(Target::Key(cell))) => Request::Focus(cell),
+                (REQUEST_FOCUS, Some(Target::Frame(button))) => Request::FocusFrame(button),
                 // The extras aren't drawn, so there's no focus to move.
                 (REQUEST_PRESS | REQUEST_FOCUS, _) => continue,
                 _ => return requests,
@@ -322,12 +344,29 @@ impl Access {
             width: 0.0,
             height: 0.0,
         }; BUTTONS];
-        for (index, button) in buttons.iter_mut().enumerate() {
-            match target_of_button(index) {
+        let shown = state.frame.len().min(FRAME_MAX);
+        for (i, (button, ..)) in state.frame.iter().take(shown).enumerate() {
+            self.frame.0[i] = *button;
+        }
+        self.frame.1 = shown;
+        let frame = &self.frame.0[..shown];
+        let count = BASE_BUTTONS + shown;
+        for (index, button) in buttons.iter_mut().enumerate().take(count) {
+            match target_of_button(index, frame) {
                 Some(Target::Key((row, col))) => {
                     let (x, y, width, height) = state.keys[row][col];
                     *button = Button {
                         name: spoken_name(ui::action((row, col))).into(),
+                        x,
+                        y,
+                        width,
+                        height,
+                    };
+                }
+                Some(Target::Frame(_)) => {
+                    let (_, name, (x, y, width, height)) = state.frame[index - BASE_BUTTONS];
+                    *button = Button {
+                        name: name.into(),
                         x,
                         y,
                         width,
@@ -353,10 +392,11 @@ impl Access {
             status: state.notice.unwrap_or("").into(),
             error: state.error,
             buttons: buttons.as_ptr(),
-            button_count: buttons.len(),
+            button_count: count,
             focus: state
                 .focus
-                .map_or(-1, |(row, col)| (row * COLUMNS + col) as i32),
+                .and_then(|target| index_of(target, frame))
+                .map_or(-1, |i| i as i32),
             width: state.size.0,
             height: state.size.1,
         };
@@ -425,15 +465,39 @@ fn exponent_in_words(word: &str) -> String {
 }
 
 /// Every button: the keypad's, then [`EXTRAS`].
-const BUTTONS: usize = KEYS.len() * COLUMNS + EXTRAS.len();
+/// The keypad and the extras: always in the tree.
+const BASE_BUTTONS: usize = KEYS.len() * COLUMNS + EXTRAS.len();
+/// The most the tree holds: those and every frame button.
+const BUTTONS: usize = BASE_BUTTONS + FRAME_MAX;
 
-/// What a button index is: the keypad in reading order, then the extras.
-fn target_of_button(index: usize) -> Option<Target> {
+/// What a button index is: the keypad in reading order, then the extras,
+/// then the frame buttons shown (`frame`), in Tab order.
+fn target_of_button(index: usize, frame: &[FrameButton]) -> Option<Target> {
     let keys = KEYS.len() * COLUMNS;
     if index < keys {
         return Some(Target::Key((index / COLUMNS, index % COLUMNS)));
     }
-    EXTRAS.get(index - keys).map(|(target, _)| *target)
+    if let Some((target, _)) = EXTRAS.get(index - keys) {
+        return Some(*target);
+    }
+    frame
+        .get(index - BASE_BUTTONS)
+        .map(|button| Target::Frame(*button))
+}
+
+/// A button's index in the tree: the inverse of `target_of_button`.
+fn index_of(target: Target, frame: &[FrameButton]) -> Option<usize> {
+    match target {
+        Target::Key((row, col)) => Some(row * COLUMNS + col),
+        Target::Frame(button) => frame
+            .iter()
+            .position(|&b| b == button)
+            .map(|i| BASE_BUTTONS + i),
+        extra => EXTRAS
+            .iter()
+            .position(|(t, _)| *t == extra)
+            .map(|i| KEYS.len() * COLUMNS + i),
+    }
 }
 
 /// What a screen reader says for a key.
@@ -519,14 +583,29 @@ mod tests {
 
     #[test]
     fn buttons_map_to_keys_in_reading_order_then_the_extras() {
-        assert_eq!(target_of_button(0), Some(Target::Key((0, 0))));
-        assert_eq!(target_of_button(7), Some(Target::Key((1, 3))));
-        assert_eq!(target_of_button(19), Some(Target::Key((4, 3))));
-        assert_eq!(target_of_button(20), Some(Target::Power));
-        assert_eq!(target_of_button(21), Some(Target::Copy));
-        assert_eq!(target_of_button(22), Some(Target::Paste));
-        assert_eq!(target_of_button(23), None);
-        assert_eq!(BUTTONS, 23);
+        assert_eq!(target_of_button(0, &[]), Some(Target::Key((0, 0))));
+        assert_eq!(target_of_button(7, &[]), Some(Target::Key((1, 3))));
+        assert_eq!(target_of_button(19, &[]), Some(Target::Key((4, 3))));
+        assert_eq!(target_of_button(20, &[]), Some(Target::Power));
+        assert_eq!(target_of_button(21, &[]), Some(Target::Copy));
+        assert_eq!(target_of_button(22, &[]), Some(Target::Paste));
+        assert_eq!(target_of_button(23, &[]), None);
+        assert_eq!(BASE_BUTTONS, 23);
+        // With a title bar, its buttons follow, as many as are shown.
+        let frame = [FrameButton::Minimise, FrameButton::Close];
+        assert_eq!(
+            target_of_button(23, &frame),
+            Some(Target::Frame(FrameButton::Minimise))
+        );
+        assert_eq!(
+            target_of_button(24, &frame),
+            Some(Target::Frame(FrameButton::Close))
+        );
+        assert_eq!(target_of_button(25, &frame), None);
+        for index in 0..25 {
+            let target = target_of_button(index, &frame).unwrap();
+            assert_eq!(index_of(target, &frame), Some(index));
+        }
         // Spoken names, unique across keys and extras.
         assert_eq!(EXTRAS[0].1, spoken_name(Key::Op(Op::Pow)));
         for (_, name) in EXTRAS {

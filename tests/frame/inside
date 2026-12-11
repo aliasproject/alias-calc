@@ -1,11 +1,13 @@
 #!/bin/bash
 # Inside the container (tests/frame/run): one compositor, headless, then the
-# frame checks, and with `bench` the timings. $1: weston | mutter | sway
+# title bar checks, and with `bench` the timings. $1: weston | mutter | sway
+# Exits 1 on the first miss.
 set -u
 comp=$1 bench=${2:-}
 export XDG_RUNTIME_DIR=/tmp/rt; mkdir -p -m 700 $XDG_RUNTIME_DIR
 exec dbus-run-session -- bash -s "$comp" "$bench" <<'SESSION'
 comp=$1 bench=$2
+fail() { echo "FAIL: $*"; exit 1; }
 case $comp in
   weston) weston --backend=headless --renderer=pixman --width=1024 --height=768 --socket=wayland-1 --debug >/tmp/comp.log 2>&1 & ;;
   mutter) mutter --headless --wayland --no-x11 --wayland-display=wayland-1 \
@@ -14,80 +16,60 @@ case $comp in
         WLR_BACKENDS=headless WLR_RENDERER=pixman sway -c /tmp/sway.conf >/tmp/comp.log 2>&1 & ;;
 esac
 for _ in $(seq 200); do [ -S $XDG_RUNTIME_DIR/wayland-1 ] && break; sleep 0.05; done
-[ -S $XDG_RUNTIME_DIR/wayland-1 ] || { echo "FAIL: $comp didn't start"; tail -5 /tmp/comp.log; exit 1; }
+[ -S $XDG_RUNTIME_DIR/wayland-1 ] || { tail -5 /tmp/comp.log; fail "$comp didn't start"; }
 sleep 1
 export WAYLAND_DISPLAY=wayland-1
+# weston and mutter draw no frames; sway does.
+case $comp in sway) want=none ;; *) want=bar ;; esac
 
-# The app as installed: the helper beside the binary.
-mkdir -p /tmp/app && cp /w/alias-calc /w/alias-calc-libdecor /w/libalias_calc_a11y.so /tmp/app/
-WAYLAND_DEBUG=1 ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/app.log 2>&1 & app=$!
-sleep 2
-grep "\[trace\]" /tmp/app.log | grep -E "frame|running|globals|configured" | head -8
-echo "libdecor subsurfaces: $(grep -c 'wl_subcompositor#[0-9]*.get_subsurface' /tmp/app.log)"
-alive=$(kill -0 $app 2>/dev/null && echo yes || echo no); echo "running after 2 s: $alive"
+# The app as installed: the screen reader library beside the binary.
+mkdir -p /tmp/app && cp /w/alias-calc /w/libalias_calc_a11y.so /tmp/app/
+ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/app.log 2>&1 & app=$!
+sleep 1.5
+kill -0 $app 2>/dev/null || { cat /tmp/app.log; fail "the app ended"; }
+drew=$(grep -c "drawing the title bar" /tmp/app.log)
+first=$(grep -oE "frame committed \([0-9x]+ px\)" /tmp/app.log | head -1)
+echo "title bar drawn: $([ $drew = 1 ] && echo yes || echo no); first $first"
+if [ $want = bar ]; then
+  [ $drew = 1 ] || fail "no title bar"
+  # The calculator keeps its 320x480, with the 44 px bar on top.
+  [ "$first" = "frame committed (320x524 px)" ] || fail "expected 320x524 first"
+else
+  [ $drew = 0 ] || fail "a title bar where the compositor draws the frame"
+fi
 if [ $comp = weston ]; then
-  (cd /tmp && timeout 5 weston-screenshooter >/tmp/shot.log 2>&1 || tail -2 /tmp/shot.log)
+  (cd /tmp && timeout 5 weston-screenshooter >/tmp/shot.log 2>&1)
   shot=$(ls /tmp/wayland-screenshot-*.png 2>/dev/null | head -1)
-  [ -n "$shot" ] && cp "$shot" /out/weston.png && echo "screenshot saved" || echo "no screenshot"
+  [ -n "$shot" ] && cp "$shot" /out/weston.png && echo "screenshot saved: weston.png"
 fi
-if [ $comp = sway ]; then
-  grim /out/sway.png 2>/dev/null && echo "screenshot saved"
-fi
+[ $comp = sway ] && grim /out/sway.png 2>/dev/null && echo "screenshot saved: sway.png"
 kill $app 2>/dev/null; wait $app 2>/dev/null
 
-# What a screen reader sees: the app's tree on this container's own
-# accessibility bus, and whether the frame's buttons are in it.
-# The accessibility bus first (this container's own), as a desktop has
-# it before any app starts.
+# Through AT-SPI, on this container's own accessibility bus, started first
+# as a desktop has it before any app.
 /usr/lib/at-spi-bus-launcher --launch-immediately >/dev/null 2>&1 &
 sleep 1
 python3 -I /w/atspi.py --enable
 ALIAS_CALC_A11Y=1 ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/a11y.log 2>&1 & app=$!
-sleep 1
-grep -o "screen reader bridge started" /tmp/a11y.log | head -1
-python3 -I /w/atspi.py
-kill $app 2>/dev/null; wait $app 2>/dev/null
-
-# Without the helper installed: no frame, and the window still opens.
-mkdir -p /tmp/bare && cp /w/alias-calc /tmp/bare/
-ALIAS_CALC_TRACE=1 /tmp/bare/alias-calc >/tmp/bare.log 2>&1 & app=$!
-sleep 1
-echo "no helper: $(grep -oE "no frame: [^$]*" /tmp/bare.log | head -1); drew: $(grep -c "frame committed" /tmp/bare.log)"
-kill $app 2>/dev/null; wait $app 2>/dev/null
-
-# The helper's own event paths, driven through sway's IPC: libdecor hands
-# sway's configure and close to the helper's callbacks (src/frame.rs) even
-# where the compositor draws the frame. A resize must reach a new frame
-# at that size, and a close must end the app.
-if [ $comp = sway ]; then
-  export SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -1)
-  ALIAS_CALC_TRACE=1 /tmp/app/alias-calc-libdecor >/tmp/helper.log 2>&1 & app=$!
-  sleep 1.5
-  swaymsg -q '[app_id="com.aliasproject.calc"] floating enable, border none, resize set 400 600'
-  sleep 1
-  echo "helper resize: $(grep -c 'frame committed (400x600 px)' /tmp/helper.log) frame(s) at 400x600"
-  swaymsg -q '[app_id="com.aliasproject.calc"] kill'
-  for _ in $(seq 20); do kill -0 $app 2>/dev/null || break; sleep 0.1; done
-  kill -0 $app 2>/dev/null && { echo "helper close: still running"; kill $app; } || echo "helper close: exited"
-  wait $app 2>/dev/null
+python3 -I /w/atspi.py $want || { kill $app; fail "AT-SPI"; }
+if [ $want = bar ]; then
+  # The focus request reached the app.
+  grep -q "screen reader focus: Close" /tmp/a11y.log || fail "focus didn't reach the app"
+  echo "the app moved focus to Close"
+  # Maximise reached the compositor: a frame bigger than the window's own.
+  sizes=$(grep -oE "frame committed \([0-9x]+ px\)" /tmp/a11y.log | sort -u | tr '\n' ' ')
+  echo "frames: $sizes"
+  grep -qE "frame committed \((1[0-9]{3}|[4-9][0-9]{2})x" /tmp/a11y.log || fail "no maximised frame"
+  # Close ends the app.
+  for _ in $(seq 30); do kill -0 $app 2>/dev/null || break; sleep 0.1; done
+  kill -0 $app 2>/dev/null && { kill $app; fail "Close didn't end the app"; }
+  echo "Close ended the app"
+else
+  kill $app 2>/dev/null
 fi
-
-# With ALIAS_CALC_LIBDECOR=0: no helper, as before.
-ALIAS_CALC_LIBDECOR=0 ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/off.log 2>&1 & app=$!
-sleep 1
-echo "ALIAS_CALC_LIBDECOR=0: $(grep -oE 'no frame: [^$]*|running alias-calc-libdecor' /tmp/off.log | head -1)"
-kill $app 2>/dev/null; wait $app 2>/dev/null
-
-# The same with libdecor's own choice (GTK), for comparison.
-if [ $comp = weston ]; then
-  LIBDECOR_PLUGIN_DIR=/usr/lib/libdecor/plugins-1 /tmp/app/alias-calc >/dev/null 2>&1 & app=$!
-  sleep 2; rm -f /tmp/wayland-screenshot-*.png
-  (cd /tmp && timeout 5 weston-screenshooter >/dev/null 2>&1)
-  shot=$(ls /tmp/wayland-screenshot-*.png 2>/dev/null | head -1)
-  [ -n "$shot" ] && cp "$shot" /out/weston-gtk.png && echo "GTK screenshot saved"
-  kill $app 2>/dev/null; wait $app 2>/dev/null
-fi
+wait $app 2>/dev/null
 
 [ "$bench" = bench ] && python3 -I /w/bench.py "$comp"
+echo "PASS: $comp"
 exit 0
 SESSION

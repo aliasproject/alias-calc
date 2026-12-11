@@ -7,16 +7,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::engine::{Calc, EXACT_DIGITS, Key, Op, key_named, significant_digits};
-use crate::render::{Canvas, Fonts};
-use crate::ui::{self, Palette, View};
-use crate::{png, theme};
+use crate::render::Fonts;
+use crate::ui::{Palette, View};
+use crate::{png, theme, titlebar};
 
 pub const USAGE: &str = "\
 Usage: alias-calc
        alias-calc --keys KEYS [--json]
        alias-calc --eval EXPRESSION [--json]
        alias-calc --render FILE.png [--keys KEYS | --eval EXPRESSION]
-                  [--size WxH] [--theme colors.toml] [--json]
+                  [--size WxH] [--theme colors.toml] [--frame] [--json]
 
   --keys KEYS        Press keys separated by spaces, as the keypad does:
                      digits (or whole numbers like 12.5), + - * x / ^ = % .,
@@ -38,6 +38,9 @@ Usage: alias-calc
                      The window itself is never smaller than 260x400.
   --theme FILE       A colors.toml (background, foreground, accent) for
                      --render instead of the built-in theme.
+  --frame            Draw the title bar the window has where the
+                     compositor draws no frame (GNOME), on top. The
+                     default size grows by the bar, to 320x524.
 
 Exit status: 0 ok or incomplete, 1 when the calculation has no answer
 (the display shows Error), 2 for a bad argument or an unknown key, 3
@@ -74,6 +77,8 @@ struct Render {
     path: PathBuf,
     size: (u32, u32),
     theme: Option<PathBuf>,
+    /// `--frame`: the title bar on top.
+    frame: bool,
 }
 
 /// What the calculator shows after the keys.
@@ -139,10 +144,15 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
     let mut input = None;
     let mut json = false;
     let (mut path, mut size, mut theme) = (None, None, None);
+    let mut frame = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--json" {
             json = true;
+            continue;
+        }
+        if arg == "--frame" {
+            frame = true;
             continue;
         }
         if arg == "--help" || arg == "-h" {
@@ -192,11 +202,19 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
     let render = match path {
         Some(path) => Some(Render {
             path,
-            size: size.unwrap_or(RENDER_SIZE),
+            size: size.unwrap_or(if frame {
+                (
+                    RENDER_SIZE.0,
+                    RENDER_SIZE.1 + crate::titlebar::height(1.0) as u32,
+                )
+            } else {
+                RENDER_SIZE
+            }),
             theme,
+            frame,
         }),
-        None if size.is_some() || theme.is_some() => {
-            return Err("--size and --theme need --render".into());
+        None if size.is_some() || theme.is_some() || frame => {
+            return Err("--size, --theme and --frame need --render".into());
         }
         None => None,
     };
@@ -280,17 +298,17 @@ fn render_to_file(calc: &Calc, render: &Render) -> Result<(), String> {
         Some(path) => theme::load_file(path)?,
         None => Palette::default(),
     };
-    let png = render_png(calc, render.size, &palette);
+    let png = render_png(calc, render.size, &palette, render.frame);
     std::fs::write(&render.path, png)
         .map_err(|err| format!("can't write {}: {err}", render.path.display()))
 }
 
 /// The window as it would look for `calc`, at scale 1 with the default
-/// text size: nothing pressed, no focus ring and no "Copied".
-fn render_png(calc: &Calc, (width, height): (u32, u32), palette: &Palette) -> Vec<u8> {
+/// text size: nothing pressed, no focus ring and no "Copied". With
+/// `frame`, the title bar of an active window is on top.
+fn render_png(calc: &Calc, (width, height): (u32, u32), palette: &Palette, frame: bool) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
     let mut argb = vec![0u8; w * h * 4];
-    let mut canvas = Canvas::new(&mut argb, w, h);
     let mut fonts = Fonts::load();
     let expression = calc.expression();
     let display = calc.display();
@@ -302,13 +320,16 @@ fn render_png(calc: &Calc, (width, height): (u32, u32), palette: &Palette) -> Ve
         focus: None,
         text_scale: 1.0,
     };
-    ui::draw(
-        &mut canvas,
+    let bar = titlebar::Bar::default();
+    titlebar::draw_window(
+        &mut argb,
+        (w, h),
         &mut fonts,
         palette,
         &view,
         (width as f32, height as f32),
         1.0,
+        frame.then_some((&bar, titlebar::Looks::default())),
     );
     // ARGB8888 is B, G, R, A in memory.
     let rgb: Vec<u8> = argb
@@ -668,9 +689,26 @@ mod tests {
             Ok(Some(Render {
                 path: "a.png".into(),
                 size: RENDER_SIZE,
-                theme: None
+                theme: None,
+                frame: false,
             }))
         );
+        // The frame's bar is added to the default size, never to a given one.
+        assert_eq!(
+            render(&["--render", "a.png", "--frame"]),
+            Ok(Some(Render {
+                path: "a.png".into(),
+                size: (320, 524),
+                theme: None,
+                frame: true,
+            }))
+        );
+        assert_eq!(
+            render(&["--render", "a.png", "--frame", "--size", "400x600"])
+                .map(|r| r.map(|r| r.size)),
+            Ok(Some((400, 600)))
+        );
+        assert!(parse(args(&["--keys", "1", "--frame"])).is_err());
         assert_eq!(
             render(&[
                 "--keys", "1", "--render", "a.png", "--size", "640x900", "--theme", "c.toml"
@@ -678,7 +716,8 @@ mod tests {
             Ok(Some(Render {
                 path: "a.png".into(),
                 size: (640, 900),
-                theme: Some("c.toml".into())
+                theme: Some("c.toml".into()),
+                frame: false,
             }))
         );
         // A new calculator needs no keys.
@@ -724,7 +763,7 @@ mod tests {
             ("error", "1 / 0 ="),
         ] {
             let calc = press_all(&press_words(keys).unwrap());
-            let png = render_png(&calc, RENDER_SIZE, &Palette::default());
+            let png = render_png(&calc, RENDER_SIZE, &Palette::default(), false);
             let path = dir.join(format!("{name}.png"));
             if bless {
                 std::fs::create_dir_all(&dir).unwrap();
