@@ -516,6 +516,15 @@ mod tests {
     #[test]
     #[ignore = "needs a private bus: a11y/tests/atspi/status"]
     fn watches_the_session_bus() {
+        // It changes the session bus's services: only ever inside its
+        // script's isolated session, never the desktop's.
+        assert!(
+            std::env::var_os("ALIAS_CALC_TEST_BUS_PY").is_some()
+                && !std::env::var("XDG_RUNTIME_DIR")
+                    .unwrap_or_default()
+                    .starts_with("/run/user/"),
+            "run this through its script (isolated), never on the desktop's session"
+        );
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let set = |property: &str, value: &str| {
             let ok = std::process::Command::new("busctl")
