@@ -8,6 +8,10 @@ def rows(path):
 
 runs = [rows(p) for p in sys.argv[1:]]
 opts = ["empty", "proc", "procget", "dbus", "busctl", "sdbus"]
+def seen(v):
+    """Late detection: a run that never saw the right answer says so."""
+    missed = sum(x is None for x in v)
+    return mr(v) + (f", **not seen in {missed} of {len(v)}**" if missed else "")
 def mr(v):
     v = [x for x in v if x is not None]
     return f"{st.median(v):,.0f} ({min(v):,.0f}–{max(v):,.0f})" if v else "–"
@@ -39,7 +43,7 @@ for c in cases:
         cells.append(", ".join(sorted({str(e) for e, _ in v})) + f" ({mr([m for _, m in v])} ms)" if v else "–")
     print(f"| {c} | " + " | ".join(cells) + " |")
 print("\n| activation (times org.a11y.Bus was started) | " + " | ".join(f"{o}: {act[o]}" for o in act) + " |")
-print("\n| watcher | context switches in 30 s idle | processes | threads | RSS KiB | late true seen (ms) | late false seen (ms) |\n|---|---|---|---|---|---|---|")
+print("\n| watcher | context switches in 30 s idle | processes | threads | RSS KiB | late IsEnabled on seen (ms) | late all off seen (ms) | org.a11y.Bus appears, on, seen (ms) |\n|---|---|---|---|---|---|---|---|")
 for o in ["dbus", "busctl", "sdbus"]:
     i = idle[o]
-    print(f"| {o} | {mr([x['context_switches'] for x in i])} | {mr([x['processes'] for x in i])} | {mr([x['threads'] for x in i])} | {mr([x['vmrss_kb'] for x in i])} | {mr(late[('late-true', o)])} | {mr(late[('late-false', o)])} |")
+    print(f"| {o} | {mr([x['context_switches'] for x in i])} | {mr([x['processes'] for x in i])} | {mr([x['threads'] for x in i])} | {mr([x['vmrss_kb'] for x in i])} | {seen(late[('late-true', o)])} | {seen(late[('late-false', o)])} | {seen(late[('late-bus-appears', o)])} |")

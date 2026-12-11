@@ -4,6 +4,7 @@ set -uo pipefail
 bin=$1 out=$2
 opts="proc procget dbus busctl sdbus"
 watchers="dbus busctl sdbus"
+root=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d -p "$XDG_RUNTIME_DIR")
 pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; }
@@ -19,6 +20,17 @@ set_prop() {
 # see the same states as the rest.
 set_sr() { set_prop IsEnabled "$1"; set_prop ScreenReaderEnabled "$1"; }
 ms_since() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
+# Sets $seen to the ms until watcher $1 prints a new line saying
+# "enabled":$2 after line ${lines[$1]}, or null if it doesn't within 3 s.
+seen_when() {
+    seen=null
+    for _ in $(seq 300); do
+        if tail -n "+$(( ${lines[$1]} + 1 ))" "$tmp/watch.$1" | grep -q "\"enabled\":$2"; then
+            seen=$(ms_since "$3"); return
+        fi
+        sleep 0.01
+    done
+}
 # One check under the given environment: its answer and how long it took.
 probe() {
     local case=$1 o=$2; shift 2
@@ -148,11 +160,33 @@ for step in IsEnabled:true all:false; do
     if [[ $step == all:* ]]; then set_sr "$state"; else set_prop "${step%%:*}" "$state"; fi
     for o in $watchers; do
         seen=null
-        for _ in $(seq 300); do
-            if (( $(wc -l < "$tmp/watch.$o") > ${lines[$o]} )); then seen=$(ms_since "$t0"); break; fi
-            sleep 0.01
-        done
+        seen_when "$o" "$state" "$t0"
         say "{\"case\":\"late-$state\",\"option\":\"$o\",\"seen_ms\":$seen,\"line\":$(tail -n1 "$tmp/watch.$o")}"
     done
+done
+
+# Late: org.a11y.Bus itself appears, already on (as when Orca's start
+# activates at-spi-bus-launcher), sending no PropertiesChanged.
+# busctl's watcher is stopped first: its Get on the owner change starts
+# the system's real at-spi-bus-launcher (it ignores --auto-start=no; see
+# the activation case), which takes the name and spoils the case for the
+# others. It is recorded as not seen.
+kill "${wpid[busctl]}" 2>/dev/null
+say '{"case":"late-bus-appears","option":"busctl","seen_ms":null,"note":"excluded: activates org.a11y.Bus"}'
+stand_in=$(busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
+    GetConnectionUnixProcessID s org.a11y.Bus | awk '{print $2}')
+kill "$stand_in"
+for _ in $(seq 200); do
+    [[ $(busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
+        NameHasOwner s org.a11y.Bus) == "b false" ]] && break
+    sleep 0.01
+done
+late_watchers="dbus sdbus"
+for o in $late_watchers; do lines[$o]=$(wc -l < "$tmp/watch.$o"); done
+t0=$(date +%s%N)
+ISOLATE_A11Y_ENABLED=1 ISOLATE_SCREEN_READER=0 python3 -I "$root/a11y/tests/atspi/bus.py" & pids+=($!)
+for o in $late_watchers; do
+    seen_when "$o" true "$t0"
+    say "{\"case\":\"late-bus-appears\",\"option\":\"$o\",\"seen_ms\":$seen,\"line\":$(tail -n1 "$tmp/watch.$o")}"
 done
 echo "done: $(wc -l < "$out") results in $out"

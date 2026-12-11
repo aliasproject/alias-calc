@@ -63,7 +63,13 @@ fn load() -> Option<Sd> {
     }
 }
 
+/// Either property on. Each is a blocking call, as sd-bus's simple API
+/// makes them.
 fn get(sd: &Sd, bus: P) -> bool {
+    get_one(sd, bus, c"IsEnabled") || get_one(sd, bus, c"ScreenReaderEnabled")
+}
+
+fn get_one(sd: &Sd, bus: P, property: &std::ffi::CStr) -> bool {
     // SAFETY: sd-bus calls on a live bus, per sd-bus.h.
     unsafe {
         let mut m = null_mut();
@@ -72,7 +78,7 @@ fn get(sd: &Sd, bus: P) -> bool {
             return false;
         }
         (sd.auto_start)(m, 0);
-        (sd.append)(m, c"ss".as_ptr(), c"org.a11y.Status".as_ptr(), c"ScreenReaderEnabled".as_ptr());
+        (sd.append)(m, c"ss".as_ptr(), c"org.a11y.Status".as_ptr(), property.as_ptr());
         let mut err = Error { name: std::ptr::null(), message: std::ptr::null(), need_free: 0 };
         let mut reply = null_mut();
         let r = (sd.call)(bus, m, 100_000, &mut err, &mut reply);
@@ -111,9 +117,11 @@ fn main() {
         report("sdbus", get(&sd, bus));
         return;
     }
-    let rule = c"type='signal',sender='org.a11y.Bus',path='/org/a11y/bus',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.a11y.Status'";
-    // SAFETY: as above.
-    unsafe { (sd.add_match)(bus, null_mut(), rule.as_ptr(), on_signal, null_mut()) };
+    for rule in [screen_reader_bench::dbus::MATCH, screen_reader_bench::dbus::OWNER] {
+        let rule = std::ffi::CString::new(rule).unwrap();
+        // SAFETY: as above.
+        unsafe { (sd.add_match)(bus, null_mut(), rule.as_ptr(), on_signal, null_mut()) };
+    }
     report("sdbus", get(&sd, bus));
     loop {
         // SAFETY: as above; SIGNALLED is only touched on this thread.

@@ -19,7 +19,10 @@ const RETURN: u8 = 2;
 const ERROR: u8 = 3;
 const SIGNAL: u8 = 4;
 
-const MATCH: &str = "type='signal',sender='org.a11y.Bus',path='/org/a11y/bus',\
+/// org.a11y.Bus changing owner: a launcher started later, already on,
+/// sends no PropertiesChanged. Every watcher option adds this match too.
+pub const OWNER: &str = "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.a11y.Bus'";
+pub const MATCH: &str = "type='signal',sender='org.a11y.Bus',path='/org/a11y/bus',\
 interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.a11y.Status'";
 
 pub struct Bus {
@@ -191,10 +194,12 @@ impl Bus {
         self.call(out, "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Get", "ss", &body)
     }
 
-    fn add_match(&mut self, out: &mut Vec<u8>) -> u32 {
-        let mut body = Vec::new();
-        put_str(&mut body, MATCH);
-        self.call(out, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", &body)
+    fn add_match(&mut self, out: &mut Vec<u8>) {
+        for rule in [MATCH, OWNER] {
+            let mut body = Vec::new();
+            put_str(&mut body, rule);
+            self.call(out, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", &body);
+        }
     }
 
     /// The next whole message, reading as needed.
@@ -267,7 +272,7 @@ pub fn watch(timeout: Duration, mut each: impl FnMut(bool)) -> io::Result<()> {
     bus.deadline = None;
     loop {
         let msg = bus.next()?;
-        if msg.kind == SIGNAL && msg.member.as_deref() == Some("PropertiesChanged") {
+        if msg.kind == SIGNAL {
             let mut out = Vec::new();
             let get = bus.get_both(&mut out);
             bus.stream.write_all(&out)?;
