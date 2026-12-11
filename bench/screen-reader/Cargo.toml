@@ -1,0 +1,17 @@
+# Prototypes for ALI-2345's decision: how alias-calc tells a screen reader
+# is on. One binary per option, each as small as the option allows, built
+# with alias-calc's release profile so their sizes compare (bench/screen-reader/run).
+[package]
+name = "screen-reader-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+panic = "abort"
+strip = true

@@ -6,10 +6,13 @@
 mod a11y;
 mod cli;
 mod clipboard;
+mod dbus;
+mod desktop;
 mod engine;
 mod input;
 mod png;
 mod render;
+mod status;
 mod textsize;
 mod theme;
 mod tokens;

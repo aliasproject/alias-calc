@@ -56,9 +56,11 @@ use wayland_protocols::wp::viewporter::client::{
 
 use crate::a11y::{self, Access};
 use crate::clipboard::{self, Paste, Progress};
+use crate::desktop::{Desktop, Settings};
 use crate::engine::{Calc, Key, Op};
 use crate::input;
 use crate::render::{Canvas, Fonts};
+use crate::status::Status;
 use crate::textsize;
 use crate::theme;
 use crate::tokens::{motion, size};
@@ -97,6 +99,22 @@ const NOTICE_TIME: Duration = motion::NOTICE_TIME;
 
 /// The left mouse button (linux/input-event-codes.h BTN_LEFT).
 const BTN_LEFT: u32 = 0x110;
+
+/// The built-in palette the desktop asks for: light, or dark otherwise.
+fn built_in(desktop: Settings) -> Palette {
+    if desktop.light == Some(true) {
+        Palette::light()
+    } else {
+        Palette::default()
+    }
+}
+
+/// The text scale: aliasOS's, else the desktop's, else 1.
+fn text_scale(desktop: Settings) -> f32 {
+    textsize::load()
+        .or(desktop.text_scale.map(textsize::clamp))
+        .unwrap_or(1.0)
+}
 
 /// `size` grown by the text scale (never shrunk below it).
 fn scaled((w, h): (u32, u32), text_scale: f32) -> (u32, u32) {
@@ -138,8 +156,26 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         _ => Scaling::Integer(1),
     };
 
-    // Larger aliasOS text means a larger window, so the layout holds.
-    let text_scale = textsize::load();
+    // Watch first, so a theme swapped in between isn't missed.
+    let theme_watch = theme::Watch::new();
+    let theme_palette = theme::load();
+    trace::mark("theme read");
+    // With no aliasOS or Omarchy theme, the desktop's own settings: light
+    // or dark, and its text size (crate::desktop).
+    let (desktop, desktop_settings) = match theme_palette {
+        Some(_) => (None, Settings::default()),
+        None => match Desktop::connect() {
+            Some((desktop, settings)) => {
+                trace::mark("desktop settings read");
+                (Some(desktop), settings)
+            }
+            None => (None, Settings::default()),
+        },
+    };
+    let theme_showing = theme_palette.is_some();
+    let palette = theme_palette.unwrap_or_else(|| built_in(desktop_settings));
+    // Larger text means a larger window, so the layout holds.
+    let text_scale = text_scale(desktop_settings);
     let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
     window.set_title(TITLE);
     window.set_app_id(APP_ID);
@@ -152,10 +188,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // Parse the fonts while the compositor works on the configure.
     let fonts = Fonts::load();
     trace::mark("fonts loaded");
-    // Watch first, so a theme swapped in between isn't missed.
-    let theme_watch = theme::Watch::new();
-    let palette = theme::load().unwrap_or_default();
-    trace::mark("theme read");
 
     let (w, h) = scaled(DEFAULT_SIZE, text_scale);
     let pool = SlotPool::new((w * h * 4) as usize, &shm)?;
@@ -185,11 +217,15 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         buffer: None,
         fonts,
         palette,
+        theme_showing,
         size: (w, h),
         text_scale,
         focus: None,
         focus_visible: false,
         access: None,
+        status: None,
+        desktop,
+        desktop_settings,
         a11y_checked: false,
         input_serial: None,
         keyboard_focused: false,
@@ -274,6 +310,10 @@ fn event_loop(
         let paste_fd = paste.as_ref().map(|p| p.fd());
         let mut access = app.access.take();
         let access_fd = access.as_ref().map(|a| a.fd());
+        let mut status = app.status.take();
+        let status_fd = status.as_ref().map(|s| s.fd());
+        let mut desktop = app.desktop.take();
+        let desktop_fd = desktop.as_ref().map(|d| d.fd());
         let flags = if unsent {
             PollFlags::IN | PollFlags::OUT
         } else {
@@ -306,6 +346,12 @@ fn event_loop(
             access_fd
                 .as_ref()
                 .map_or_else(idle, |f| PollFd::new(f, PollFlags::IN)),
+            status_fd
+                .as_ref()
+                .map_or_else(idle, |f| PollFd::new(f, PollFlags::IN)),
+            desktop_fd
+                .as_ref()
+                .map_or_else(idle, |f| PollFd::new(f, PollFlags::IN)),
         ];
         let polled = poll(&mut fds, timeout.as_ref());
         let wayland_revents = fds[0].revents();
@@ -313,6 +359,8 @@ fn event_loop(
         let theme_ready = theme_fd.is_some() && !fds[1].revents().is_empty();
         let paste_ready = paste_fd.is_some() && !fds[2].revents().is_empty();
         let access_ready = access_fd.is_some() && !fds[3].revents().is_empty();
+        let status_ready = status_fd.is_some() && !fds[4].revents().is_empty();
+        let desktop_ready = desktop_fd.is_some() && !fds[5].revents().is_empty();
         drop(theme_fd);
         drop(paste_fd);
         drop(access_fd);
@@ -321,6 +369,36 @@ fn event_loop(
             _ => Vec::new(),
         };
         app.access = access;
+        if status_ready && let Some(watch) = &mut status {
+            match watch.changed() {
+                // Turned on: the bridge starts, and the watch ends.
+                Ok(Some(true)) => {
+                    status = None;
+                    app.start_access();
+                }
+                Ok(_) => {}
+                // The bus went away: stop watching.
+                Err(_) => status = None,
+            }
+        }
+        app.status = status;
+        let mut desktop_changed = false;
+        if desktop_ready && let Some(watch) = &mut desktop {
+            match watch.changed() {
+                Ok(Some(settings)) => {
+                    desktop_changed = settings != app.desktop_settings;
+                    app.desktop_settings = settings;
+                }
+                Ok(None) => {}
+                // The bus went away: stop watching, keeping what's shown.
+                Err(_) => desktop = None,
+            }
+        }
+        app.desktop = desktop;
+        if desktop_changed {
+            app.reload_theme();
+            app.reload_text_size();
+        }
         // Before anything that can `continue`, so the paste is never lost.
         if paste_ready && let Some(mut reading) = paste.take() {
             paste = app.paste_progress(reading.read(), reading);
@@ -402,6 +480,9 @@ struct App {
     buffer: Option<Buffer>,
     fonts: Fonts,
     palette: Palette,
+    /// Whether the palette came from a theme file rather than being a
+    /// built-in one: then a theme that can't be read keeps it showing.
+    theme_showing: bool,
     seats: SeatState,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -417,6 +498,13 @@ struct App {
     focus_visible: bool,
     /// The screen reader bridge, only when one is running (crate::a11y).
     access: Option<Access>,
+    /// While accessibility is off: the session bus connection that hears
+    /// it turn on (crate::status).
+    status: Option<Status>,
+    /// With no aliasOS or Omarchy theme: the session bus connection that
+    /// hears the desktop's settings change, and what they are now.
+    desktop: Option<Desktop>,
+    desktop_settings: Settings,
     /// Whether the check for a screen reader has run (after the first
     /// frame).
     a11y_checked: bool,
@@ -592,15 +680,31 @@ impl App {
         self.dirty = true;
     }
 
-    /// Starts the screen reader bridge if a screen reader is running.
+    /// Starts the screen reader bridge if accessibility is on, or watches
+    /// for it to turn on.
     fn start_a11y(&mut self) {
         self.a11y_checked = true;
-        if a11y::wanted() {
-            self.access = Access::start();
-            if let Some(access) = &mut self.access {
-                access.window_focused(self.keyboard_focused);
-                trace::mark("screen reader bridge started");
-            }
+        match a11y::forced() {
+            Some(true) => self.start_access(),
+            Some(false) => {}
+            None => match Status::connect() {
+                Some((_, true)) => self.start_access(),
+                Some((status, false)) => {
+                    self.status = Some(status);
+                    trace::mark("accessibility off: watching the session bus");
+                }
+                None => {}
+            },
+        }
+    }
+
+    /// Loads the screen reader library and sends it what's on screen.
+    fn start_access(&mut self) {
+        self.access = Access::start();
+        if let Some(access) = &mut self.access {
+            access.window_focused(self.keyboard_focused);
+            trace::mark("screen reader bridge started");
+            self.update_a11y();
         }
     }
 
@@ -664,7 +768,7 @@ impl App {
     /// new minimum window. The window keeps its size; the compositor or the
     /// person resizes it.
     fn reload_text_size(&mut self) {
-        let text_scale = textsize::load();
+        let text_scale = text_scale(self.desktop_settings);
         if text_scale != self.text_scale {
             self.text_scale = text_scale;
             self.window.set_min_size(Some(scaled(MIN_SIZE, text_scale)));
@@ -676,7 +780,19 @@ impl App {
     /// Reads the theme again. A theme that can't be read keeps the colors
     /// already showing rather than flashing the built-in ones.
     fn reload_theme(&mut self) {
-        let Some(palette) = theme::load() else { return };
+        // Without a theme, the desktop's choice, while it's being watched;
+        // but only in place of a built-in palette, so a theme caught
+        // half-written keeps its colors showing.
+        let palette = match theme::load() {
+            Some(palette) => {
+                self.theme_showing = true;
+                palette
+            }
+            None if self.desktop.is_some() && !self.theme_showing => {
+                built_in(self.desktop_settings)
+            }
+            None => return,
+        };
         if palette != self.palette {
             self.palette = palette;
             self.dirty = true;

@@ -2,7 +2,9 @@
 //! `base-size` (in px, 9–20, default 12) under `[font]` in
 //! `~/.config/aliasos/shell.toml`, and sets GNOME's text-scaling-factor to
 //! match. Alias Calc scales its text and its starting window by
-//! base-size ÷ 12 (WCAG 1.4.4: text resizes to 200%).
+//! base-size ÷ 12 (WCAG 1.4.4: text resizes to 200%). Without an aliasOS
+//! theme or Omarchy's, the desktop's text-scaling-factor is followed
+//! instead (crate::desktop).
 
 use std::path::PathBuf;
 
@@ -23,12 +25,18 @@ pub fn dir() -> Option<PathBuf> {
 /// The file name a change to watch for in `dir()`.
 pub const FILE: &str = "shell.toml";
 
-/// The current text scale: 1.0 when there's no setting or it can't be read.
-pub fn load() -> f32 {
+/// The aliasOS text scale, or None when there's no setting or it can't
+/// be read.
+pub fn load() -> Option<f32> {
     dir()
         .and_then(|d| std::fs::read_to_string(d.join(FILE)).ok())
         .and_then(|text| base_size(&text))
-        .map_or(1.0, |px| (px / DEFAULT_PX).clamp(MIN_SCALE, MAX_SCALE))
+        .map(|px| clamp(px / DEFAULT_PX))
+}
+
+/// A text scale held to the range followed, whatever its source.
+pub fn clamp(scale: f32) -> f32 {
+    scale.clamp(MIN_SCALE, MAX_SCALE)
 }
 
 /// `base-size` under `[font]`, as aliasos-display-text-size writes it.
