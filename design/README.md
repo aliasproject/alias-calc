@@ -1,18 +1,17 @@
 # Design tokens
 
-`tokens.json` is the source for every Alias Calc design value (the app's Rust still repeats them as literals: see below): the colours of its one theme, JetBrains Mono and the type scales (the app's and the website's), and the spacing, radii, fixed sizes, motion and multiples the window and the website use. Each value has a note on where it's used. It uses the Design System artifact format: lists of `{name, value, usage}`, with colours given per theme.
+`tokens.json` is the source for every Alias Calc design value: the colours of its one theme, JetBrains Mono and the type scales (the app's and the website's), and the spacing, radii, fixed sizes, motion and multiples the window and the website use. Each value has a note on where it's used. It uses the Design System artifact format: lists of `{name, value, usage}`, with colours given per theme.
 
 **One theme.** Alias Calc follows the installed aliasOS theme at run time (`colors.toml`), and derives its key fills and label colours from it (`src/ui.rs`). The colours here are its built-in palette, the aliasOS default (`aliasos`), which the app falls back to (`Palette::default`) and which the website is drawn in. The contrast list checks that palette; an installed theme is made readable where it's drawn, by `readable()` in `src/ui.rs`, since this file can't check a theme it hasn't seen.
 
-`build` turns it into the website's CSS. The generated file starts with a "Generated from design/tokens.json by design/build (design-gen 2.1.0) — don't edit" header:
+`build` turns it into the app's Rust and the website's CSS. Each generated file starts with a "Generated from design/tokens.json by design/build (design-gen 2.1.0) — don't edit" header:
 
 | File | What it is |
 |---|---|
+| `src/tokens.rs` | Rust constants: the built-in palette as `0xRRGGBB` in `aliasos`, the app's type sizes in `type_scale::app`, and `spacing`, `radius`, `size`, `motion` (`Duration`s) and `scale`. `src/ui.rs`, `src/window.rs` and `src/textsize.rs` set their constants from it (`PADDING`, `GAP`, `DISPLAY_SIZE`, `MIN_SIZE`, `NOTICE_TIME`…), and `Palette::new` takes its colour mixes from `scale`. Being `const`, it costs nothing at run time. |
 | `site/tokens.css` | CSS custom properties on `:root`, one `--<name>` per token: colours (`--background`), `--font-mono`, each type style's `--<style>-size` in rem with its weight, line height and letter spacing, spacing, radii and sizes in px, motion in ms, and the multiples. The website's stylesheet reads them with `var()`. |
 
-**The app doesn't read the tokens yet.** `src/ui.rs` and `src/window.rs` still hold these values as Rust literals (`PADDING`, `GAP`, `RADIUS`, `DISPLAY_SIZE`, `DEFAULT_SIZE`, `NOTICE_TIME`…), and they must match this file: change both together. Generating `src/tokens.rs` (`outputs.rust`) and setting those constants from it is a follow-up.
-
-Some tokens are for the website alone (`"only": "web"`): the `web` type group, `space-1` to `space-24`, `radius-sm`, `content-max`, `rule-width` and `mono-advance`. The app's tokens aren't marked, because the website draws the calculator window from them too, so they reach the CSS and, once the app is wired up, the Rust.
+Some tokens are for the website alone (`"only": "web"`): the `web` type group, `space-1` to `space-24`, `radius-sm`, `content-max`, `rule-width` and `mono-advance`. The app's tokens aren't marked, because the website draws the calculator window from them too, so they reach both the CSS and the Rust. The icon colours reach the Rust too, unused, since the generator writes a theme's colours whole.
 
 ## Changing a value
 
@@ -22,9 +21,10 @@ Some tokens are for the website alone (`"only": "web"`): the `web` type group, `
    - type styles: `fontSize`, an optional `fontWeight` (100 to 900), and for the CSS an optional `lineHeight` (a multiple of the size, `1.25`, or px) and `letterSpacing` (`"-0.02em"`, px, or `"0"`);
    - motion: whole milliseconds (`"200ms"`, `"1.5s"`) or `"cubic-bezier(x1, y1, x2, y2)"`;
    - scale: a plain number above 0 (`1.3`).
-2. If it's an app value, change the literal in `src/ui.rs` or `src/window.rs` to match.
-3. Run `design/build` from anywhere in the repo. It needs only Cargo.
-4. Commit `tokens.json` and `site/tokens.css` together.
+2. Run `design/build` from anywhere in the repo. It needs only Cargo.
+3. Commit `tokens.json`, `src/tokens.rs` and `site/tokens.css` together.
+
+In the app, use the constants in `src/tokens.rs` (through a named constant in the file that uses it, as `ui.rs` does) instead of a literal value.
 
 On the website, use the custom properties (`var(--accent)`, `var(--space-6)`, `var(--web-body-size)`) instead of a literal value.
 
@@ -39,7 +39,7 @@ Decorative lines (1 px dividers) aren't controls, so they aren't in the list.
 
 A pair with a `pending` note is a known miss waiting on a design decision. It also needs `theme` (with more than one theme), `ticket` (the ticket that fixes it, `ALI-…`) and `was` (the ratio it fails at when marked). The check prints it with its note and doesn't fail on it. It does fail if the pair gets worse than `was` (at two decimals), and once the pair passes, so the note can't outlive the fix. Remove all three keys when the fix lands. Alias Calc has none.
 
-CI runs the check, and the generator's own fmt, clippy and tests, in `.github/workflows/design-tokens.yml`. The generator builds into `target/design-build`, apart from the app's builds.
+CI runs the check, and the generator's own fmt, clippy and tests, in `.github/workflows/design-tokens.yml`, on any change to `design/`, `site/tokens.css` or the app's `src/`. The generator builds into `target/design-build`, apart from the app's builds.
 
 ## The generator
 

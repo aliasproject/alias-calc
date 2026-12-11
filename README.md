@@ -15,7 +15,7 @@ Tab and Shift+Tab move a focus ring through the keys, and the arrow keys move it
 
 With a screen reader on (Orca, or any reader that turns on the session's accessibility status, `org.a11y.Status`), the calculator works with it: each key is a named button, and the result is read out when it changes. Power (`^`), Copy and Paste are buttons too, though the keypad doesn't draw them, and an error result has the description "Error". Copy works once the window has had keyboard focus, a key or a click: the compositor takes the clipboard only with an input event's serial. A screen reader started after the calculator is found too: while accessibility is off, the calculator keeps one quiet connection to the session bus that wakes only when the status changes, and never starts the accessibility bus itself.
 
-`ALIAS_CALC_A11Y=1 alias-calc` loads the same accessibility tree with no screen reader running, for a test driver that works through AT-SPI. `ALIAS_CALC_A11Y=0` keeps it off even with a screen reader. `a11y/tests/atspi/status` checks that watch against a real session bus in the same private session. `a11y/tests/atspi/run` checks the library through real AT-SPI on a private bus, with no screen reader or Wayland: it needs `dbus-run-session`, `at-spi2-registryd` and PyGObject with libatspi, and skips (exit 77) without them. It runs inside `a11y/tests/atspi/isolate`, which keeps off the desktop's accessibility bus: a scratch `XDG_RUNTIME_DIR` and `HOME` from the start, the real `/run/user/$UID` hidden with bubblewrap when it's installed, and a failure, on any exit, if the live `at-spi/bus_0` changed.
+`ALIAS_CALC_A11Y=1 alias-calc` loads the same accessibility tree with no screen reader running, for a test driver that works through AT-SPI. `ALIAS_CALC_A11Y=0` keeps it off even with a screen reader. `a11y/tests/atspi/status` checks that watch against a real session bus in the same private session. `a11y/tests/atspi/run` checks the library through real AT-SPI on a private bus, with no screen reader or Wayland: it needs `dbus-run-session`, `at-spi2-registryd` and PyGObject with libatspi, and skips (exit 77) without them. It runs inside `a11y/tests/atspi/isolate`, which keeps off the desktop's accessibility bus: a scratch `XDG_RUNTIME_DIR` and `HOME` from the start, the real `/run/user/$UID` hidden with bubblewrap when it's installed, and a failure, on any exit, if the live `at-spi/bus_0` changed. `a11y/tests/atspi/window` does the same with the real window: the release build on a headless weston with `ALIAS_CALC_A11Y=1`, its tree written as JSON (`--tree FILE`), 1 Plus 2 Equals read back as 3 and 1 Divided by 0 Equals as an error. It needs weston as well, and CI runs both on GitHub's hosted runners.
 
 Colors follow the live aliasOS theme (`~/.local/state/aliasos/current/theme/colors.toml`), falling back to Omarchy's, and change as soon as the theme does.
 
@@ -31,6 +31,15 @@ Error
 ```
 
 `status` is `ok`, `error` or `incomplete` (no `=` yet), and `result` is `null` unless it's `ok`. The exit status is 1 for an error and 2 for a bad argument or an unknown key. `alias-calc --help` lists the key names.
+
+`--render FILE.png` draws the window those keys leave (or a new calculator, with no keys) to a PNG, without Wayland, and prints the same output. It uses the built-in theme and text size and reads nothing from the desktop, so the same keys always draw the same picture. `--size WxH` sets the window's size (320x480 by default; the window itself is never smaller than 260x400, so a smaller size draws a layout no one sees), and `--theme colors.toml` uses that file's `background`, `foreground` and `accent`. It exits 3 when it can't read the theme or write the file.
+
+```
+$ alias-calc --render result.png --keys "1234 * 5.5 =" --json
+{"expression":"1,234 × 5.5","result":"6787","display":"6,787","status":"ok"}
+```
+
+`tests/render/` holds the expected pictures of a new calculator, a result and an error. After a deliberate change to the look, `ALIAS_CALC_BLESS=1 cargo test render_matches` saves new ones: look at them before committing. A failing comparison writes what it drew beside the saved picture, as `NAME.actual.png`.
 
 ## Build
 

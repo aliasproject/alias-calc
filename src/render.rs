@@ -21,6 +21,11 @@ impl Color {
         Self { r, g, b }
     }
 
+    /// From `0xRRGGBB`, as `tokens.rs` writes colours.
+    pub const fn hex(rgb: u32) -> Self {
+        Self::rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+    }
+
     /// Parses `#rrggbb` (the `#` is optional).
     pub fn from_hex(hex: &str) -> Option<Self> {
         let hex = hex.trim();

@@ -114,12 +114,10 @@ AT_SPI_BUS_ADDRESS=$(head -1 "$XDG_RUNTIME_DIR/atspi-address")
 export AT_SPI_BUS_ADDRESS
 "$registryd" --use-gnome-session=false 2>/dev/null &
 pids+=($!)
-python3 -I "$here/bus.py" &
+ISOLATE_BUS_READY=$XDG_RUNTIME_DIR/a11y-bus-ready python3 -I "$here/bus.py" &
 pids+=($!)
-for _ in $(seq 100); do
-  busctl --user status org.a11y.Bus >/dev/null 2>&1 && break
-  sleep 0.05
-done
+for _ in $(seq 200); do [[ -e $XDG_RUNTIME_DIR/a11y-bus-ready ]] && break; sleep 0.05; done
+[[ -e $XDG_RUNTIME_DIR/a11y-bus-ready ]] || { echo "FAIL: bus.py didn't take org.a11y.Bus" >&2; exit 1; }
 
 "$@" &
 pids+=($!)
