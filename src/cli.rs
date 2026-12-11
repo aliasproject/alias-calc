@@ -35,6 +35,7 @@ Usage: alias-calc
                      above. The built-in theme and text size, nothing from
                      the desktop, so the same keys always draw the same.
   --size WxH         The window's size for --render (default 320x480).
+                     The window itself is never smaller than 260x400.
   --theme FILE       A colors.toml (background, foreground, accent) for
                      --render instead of the built-in theme.
 
@@ -52,8 +53,11 @@ enum Input {
 
 /// The window's size when `--size` isn't given: the window's own default.
 pub const RENDER_SIZE: (u32, u32) = (320, 480);
-/// The largest side `--size` takes, so a typo can't ask for gigabytes.
+/// The largest side `--size` takes, and the most pixels: 4096x4096 holds
+/// about 220 MB while it's drawn and encoded, so a typo can't ask for
+/// gigabytes.
 const MAX_SIDE: u32 = 8192;
+const MAX_PIXELS: u64 = 4096 * 4096;
 
 /// What the arguments ask for.
 #[derive(Debug, PartialEq)]
@@ -94,7 +98,15 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let keys = match options.input.as_ref().map(keys_of).transpose() {
+    // A picture of a new calculator is a fine thing to ask for, even as
+    // `--keys ""` from a script.
+    let rendering = options.render.is_some();
+    let keys = match options
+        .input
+        .as_ref()
+        .map(|input| keys_of(input, rendering))
+        .transpose()
+    {
         Ok(keys) => keys.unwrap_or_default(),
         Err(err) => {
             eprintln!("alias-calc: {err}");
@@ -197,9 +209,14 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, Stri
     }))
 }
 
-/// `WxH`, each side 1 to MAX_SIDE.
+/// `WxH`, each side 1 to MAX_SIDE, and MAX_PIXELS at most.
 fn parse_size(text: &str) -> Result<(u32, u32), String> {
-    let bad = || format!("--size {text:?}: give WxH, like 320x480, each side 1 to {MAX_SIDE}");
+    let bad = || {
+        format!(
+            "--size {text:?}: give WxH, like 320x480, each side 1 to {MAX_SIDE}, \
+             {MAX_PIXELS} pixels at most"
+        )
+    };
     let (w, h) = text.split_once(['x', 'X']).ok_or_else(bad)?;
     let side = |v: &str| {
         v.parse::<u32>()
@@ -207,16 +224,21 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
             .filter(|n| (1..=MAX_SIDE).contains(n))
             .ok_or_else(bad)
     };
-    Ok((side(w)?, side(h)?))
+    let (w, h) = (side(w)?, side(h)?);
+    if w as u64 * h as u64 > MAX_PIXELS {
+        return Err(bad());
+    }
+    Ok((w, h))
 }
 
-/// The keys an input presses, refusing input that presses none.
-fn keys_of(input: &Input) -> Result<Vec<Key>, String> {
+/// The keys an input presses, refusing input that presses none unless
+/// `allow_empty`.
+fn keys_of(input: &Input, allow_empty: bool) -> Result<Vec<Key>, String> {
     let keys = match input {
         Input::Keys(text) => press_words(text)?,
         Input::Eval(text) => press_expression(text)?,
     };
-    if keys.is_empty() {
+    if keys.is_empty() && !allow_empty {
         return Err("nothing to press".into());
     }
     Ok(keys)
@@ -232,7 +254,7 @@ fn press_all(keys: &[Key]) -> Calc {
 
 #[cfg(test)]
 fn evaluate(input: &Input) -> Result<Outcome, String> {
-    Ok(outcome_of(&press_all(&keys_of(input)?)))
+    Ok(outcome_of(&press_all(&keys_of(input, false)?)))
 }
 
 fn outcome_of(calc: &Calc) -> Outcome {
@@ -666,6 +688,11 @@ mod tests {
                 .input
                 .is_none()
         );
+        assert_eq!(parse_size("4096x4096"), Ok((4096, 4096)));
+        assert_eq!(parse_size("8192x2048"), Ok((8192, 2048)));
+        // Empty keys draw a new calculator, but print nothing without --render.
+        assert_eq!(keys_of(&Input::Keys(" ".into()), true), Ok(Vec::new()));
+        assert!(keys_of(&Input::Keys(" ".into()), false).is_err());
         for bad in [
             &["--size", "320x480"][..],
             &["--theme", "c.toml"],
@@ -674,6 +701,7 @@ mod tests {
             &["--render", "a.png", "--size", "0x480"],
             &["--render", "a.png", "--size", "320x99999"],
             &["--render", "a.png", "--size", "-1x480"],
+            &["--render", "a.png", "--size", "8192x8192"],
             &["--render", "a.png", "--render", "b.png"],
             &["--render"],
         ] {
@@ -708,17 +736,19 @@ mod tests {
             });
             let (w, h, want) = png::decode(&saved).unwrap();
             assert_eq!((w, h), RENDER_SIZE, "{name}");
-            // Glyph edges may round differently on another CPU; anything
-            // more is a change. 0.1% of pixels may be off by more than 16.
+            // Glyph edges may round a step differently on another CPU, so a
+            // channel may be off by 2; more than 16 such pixels is a change
+            // (one changed key label is about a hundred).
             let off = got
                 .as_chunks::<3>()
                 .0
                 .iter()
                 .zip(want.as_chunks::<3>().0)
-                .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 16))
+                .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
                 .count();
-            if off * 1000 > (w * h) as usize {
-                let actual = std::env::temp_dir().join(format!("alias-calc-{name}.png"));
+            if off > 16 {
+                // Beside the saved one (ignored by git), to compare.
+                let actual = dir.join(format!("{name}.actual.png"));
                 std::fs::write(&actual, &png).unwrap();
                 failures.push(format!(
                     "{name}: {off} pixels differ; drawn now: {}",
