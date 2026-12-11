@@ -7,7 +7,7 @@
 #   a11y/tests/atspi/run [LIBRARY]
 #
 # LIBRARY defaults to a fresh `cargo build -p alias-calc-a11y`. Exits 77
-# (skipped) when `isolate` can't run. `window` checks the real window.
+# (skipped) when `isolate` can't run.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
@@ -18,4 +18,5 @@ if [[ -z $lib ]]; then
   lib=$(cargo metadata -q --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/libalias_calc_a11y.so
 fi
+[[ -f $lib ]] || { echo "no library at $lib" >&2; exit 2; }
 exec "$here/isolate" "$here/library" "$(realpath "$lib")"

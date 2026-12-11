@@ -13,6 +13,9 @@ import gi
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi  # noqa: E402
 
+# Older libatspi (Ubuntu 24.04) calls it PUSH_BUTTON; newer ones add BUTTON.
+BUTTON = getattr(Atspi.Role, "BUTTON", Atspi.Role.PUSH_BUTTON)
+
 
 def fail(why):
     sys.exit(f"FAIL: {why}")
@@ -34,7 +37,7 @@ if window.get_name() != "Calculator":
     fail(f"window is {window.get_name()!r}")
 
 nodes = [window.get_child_at_index(i) for i in range(window.get_child_count())]
-buttons = {n.get_name(): n for n in nodes if n.get_role() == Atspi.Role.BUTTON}
+buttons = {n.get_name(): n for n in nodes if n.get_role() == BUTTON}
 labels = [n for n in nodes if n.get_role() == Atspi.Role.LABEL]
 
 errors = [n for n in labels if n.get_description() == "Error"]
