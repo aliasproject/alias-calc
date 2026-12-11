@@ -307,14 +307,16 @@ fn event_loop(
             _ => Vec::new(),
         };
         app.access = access;
-        for request in requests {
-            app.screen_reader_asked(request, &queue.handle());
-        }
         // Before anything that can `continue`, so the paste is never lost.
         if paste_ready && let Some(mut reading) = paste.take() {
             paste = app.paste_progress(reading.read(), reading);
         }
         app.paste = paste;
+        // After the paste is back in `app`: a Paste request starts a new
+        // one there, which putting the old one back would drop.
+        for request in requests {
+            app.screen_reader_asked(request, &queue.handle());
+        }
         match polled {
             // A repeat or the end of "Copied" came due: the top of the
             // loop handles both.
