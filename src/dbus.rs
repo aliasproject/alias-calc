@@ -425,21 +425,29 @@ pub mod tests {
         m
     }
 
-    /// A signal with no body, as the change matches send.
-    pub fn signal() -> Vec<u8> {
+    /// A signal named `member`, with no body.
+    pub fn signal(member: &str) -> Vec<u8> {
+        let mut f = vec![3, 1, b's', 0];
+        f.extend((member.len() as u32).to_le_bytes());
+        f.extend(member.as_bytes());
+        f.push(0);
         let mut m = vec![b'l', SIGNAL, 1, 1];
         m.extend(0u32.to_le_bytes());
         m.extend(7u32.to_le_bytes());
-        m.extend(0u32.to_le_bytes());
+        m.extend((f.len() as u32).to_le_bytes());
+        m.extend(f);
+        pad(&mut m, 8);
         m
     }
 
-    /// A stand-in bus on a fresh socket: it authenticates, then after
-    /// `delay` sends `answers`. With `hang_up` it closes at once instead.
+    /// A stand-in bus on a fresh socket: it authenticates, then sends
+    /// each part of `script` after its delay, then hangs up if `close`,
+    /// or holds the connection open as a bus does. With `hang_up` it
+    /// closes at once instead.
     pub fn fake_bus(
         name: &str,
-        delay: Duration,
-        answers: Vec<Vec<u8>>,
+        script: Vec<(Duration, Vec<u8>)>,
+        close: bool,
         hang_up: bool,
     ) -> SocketAddr {
         use std::os::unix::net::UnixListener;
@@ -464,12 +472,13 @@ pub mod tests {
             }
             c.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")
                 .unwrap();
-            std::thread::sleep(delay);
-            for answer in answers {
-                c.write_all(&answer).unwrap();
+            for (delay, bytes) in script {
+                std::thread::sleep(delay);
+                c.write_all(&bytes).unwrap();
             }
-            // Hold the connection open, as a bus does.
-            std::thread::sleep(Duration::from_secs(2));
+            if !close {
+                std::thread::sleep(Duration::from_secs(2));
+            }
         });
         addr
     }

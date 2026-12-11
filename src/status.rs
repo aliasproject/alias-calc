@@ -116,6 +116,14 @@ impl Status {
     fn handle(&mut self, msg: Message) -> io::Result<Option<bool>> {
         // Either match: the body needn't be read, as fresh Gets answer it.
         if msg.kind == SIGNAL {
+            // Only the matched changes: the bus also sends every new
+            // connection NameAcquired, which isn't one.
+            if !matches!(
+                msg.member.as_deref(),
+                Some(b"PropertiesChanged" | b"NameOwnerChanged")
+            ) {
+                return Ok(None);
+            }
             if self.pending.is_none() {
                 self.send_ask()?;
             } else {
@@ -337,7 +345,8 @@ mod tests {
         };
         let mut sent = || b.read(&mut [0u8; 4096]).unwrap_or(0);
         assert_eq!(
-            s.handle(parse(&signal()).unwrap().unwrap().0).unwrap(),
+            s.handle(parse(&signal("PropertiesChanged")).unwrap().unwrap().0)
+                .unwrap(),
             None
         );
         assert_eq!(sent(), 0, "nothing sent while the Gets are out");
@@ -361,8 +370,12 @@ mod tests {
     fn a_slow_bus_is_off_for_now_then_heard() {
         use crate::dbus::tests::{fake_bus, wait_for};
         use std::os::fd::AsRawFd;
-        let answers = vec![reply(4, false), reply(5, true)];
-        let addr = fake_bus("status-slow", TIMEOUT * 3, answers, false);
+        let addr = fake_bus(
+            "status-slow",
+            vec![(TIMEOUT * 3, answers(false, true))],
+            false,
+            false,
+        );
         let start = Instant::now();
         let (mut status, on) = Status::connect_at(vec![addr]).expect("connected");
         let took = start.elapsed();
@@ -376,11 +389,73 @@ mod tests {
     #[test]
     fn a_failing_address_moves_on_to_the_next() {
         use crate::dbus::tests::fake_bus;
-        let dead = fake_bus("status-dead", Duration::ZERO, vec![], true);
-        let answers = vec![reply(4, false), reply(5, true)];
-        let live = fake_bus("status-live", Duration::ZERO, answers, false);
+        let dead = fake_bus("status-dead", vec![], false, true);
+        let live = fake_bus(
+            "status-live",
+            vec![(Duration::ZERO, answers(false, true))],
+            false,
+            false,
+        );
         let (_, on) = Status::connect_at(vec![dead, live]).expect("the second address");
         assert!(on);
+    }
+
+    /// The Gets' answers, serials 4 and 5 (after Hello and two AddMatches).
+    fn answers(first: bool, second: bool) -> Vec<u8> {
+        [reply(4, first), reply(5, second)].concat()
+    }
+
+    /// The bus's NameAcquired, sent to every new connection before the
+    /// answers, isn't a change: no second round of Gets.
+    #[test]
+    fn name_acquired_isnt_a_change() {
+        use crate::dbus::tests::{fake_bus, signal};
+        let first = [signal("NameAcquired"), answers(false, false)].concat();
+        let addr = fake_bus(
+            "status-acquired",
+            vec![(Duration::ZERO, first)],
+            false,
+            false,
+        );
+        let (status, on) = Status::connect_at(vec![addr]).expect("connected");
+        assert!(!on);
+        assert_eq!(status.pending, None, "asked again for NameAcquired");
+    }
+
+    /// A change that arrives with the first answers is handled before
+    /// connect returns: the fd won't poll readable for it again. Here the
+    /// bus has the fresh answers (serials 6 and 7) ready too.
+    #[test]
+    fn a_change_read_in_with_the_answers_is_handled() {
+        use crate::dbus::tests::{fake_bus, signal};
+        let all = [
+            answers(false, false),
+            signal("PropertiesChanged"),
+            reply(6, true),
+            reply(7, false),
+        ]
+        .concat();
+        let addr = fake_bus("status-drain", vec![(Duration::ZERO, all)], false, false);
+        let (_, on) = Status::connect_at(vec![addr]).expect("connected");
+        assert!(on);
+    }
+
+    /// An "on" read just before the bus hangs up still counts: here a
+    /// slow bus answers after connect gave up waiting, then goes away.
+    #[test]
+    fn an_on_then_a_hang_up_still_counts() {
+        use crate::dbus::tests::{fake_bus, wait_for};
+        use std::os::fd::AsRawFd;
+        let addr = fake_bus(
+            "status-hangup",
+            vec![(TIMEOUT * 3, answers(false, true))],
+            true,
+            false,
+        );
+        let (mut status, on) = Status::connect_at(vec![addr]).expect("connected");
+        assert!(!on);
+        let fd = status.fd().as_raw_fd();
+        assert_eq!(wait_for(fd, || status.changed()), Some(true));
     }
 
     /// Either property on is on; both replies are needed first.

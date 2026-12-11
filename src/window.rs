@@ -172,6 +172,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             None => (None, Settings::default()),
         },
     };
+    let theme_showing = theme_palette.is_some();
     let palette = theme_palette.unwrap_or_else(|| built_in(desktop_settings));
     // Larger text means a larger window, so the layout holds.
     let text_scale = text_scale(desktop_settings);
@@ -216,6 +217,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         buffer: None,
         fonts,
         palette,
+        theme_showing,
         size: (w, h),
         text_scale,
         focus: None,
@@ -478,6 +480,9 @@ struct App {
     buffer: Option<Buffer>,
     fonts: Fonts,
     palette: Palette,
+    /// Whether the palette came from a theme file rather than being a
+    /// built-in one: then a theme that can't be read keeps it showing.
+    theme_showing: bool,
     seats: SeatState,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -778,12 +783,15 @@ impl App {
         // Without a theme, the desktop's choice, while it's being watched;
         // but only in place of a built-in palette, so a theme caught
         // half-written keeps its colors showing.
-        let showing_built_in =
-            self.palette == Palette::default() || self.palette == Palette::light();
-        let Some(palette) = theme::load().or_else(|| {
-            (self.desktop.is_some() && showing_built_in).then(|| built_in(self.desktop_settings))
-        }) else {
-            return;
+        let palette = match theme::load() {
+            Some(palette) => {
+                self.theme_showing = true;
+                palette
+            }
+            None if self.desktop.is_some() && !self.theme_showing => {
+                built_in(self.desktop_settings)
+            }
+            None => return,
         };
         if palette != self.palette {
             self.palette = palette;

@@ -156,6 +156,14 @@ impl Desktop {
     /// reply is in.
     fn handle(&mut self, msg: Message) -> io::Result<Option<Settings>> {
         if msg.kind == SIGNAL {
+            // Only the matched changes: the bus also sends every new
+            // connection NameAcquired, which isn't one.
+            if !matches!(
+                msg.member.as_deref(),
+                Some(b"SettingChanged" | b"NameOwnerChanged")
+            ) {
+                return Ok(None);
+            }
             if self.pending.is_none() {
                 self.send_ask()?;
             } else {
@@ -292,11 +300,33 @@ mod tests {
         let mut d = watching(Settings::default());
         d.send_ask().unwrap();
         let (first, _) = d.pending.unwrap();
-        assert_eq!(d.handle(message(&signal())).unwrap(), None);
+        assert_eq!(d.handle(message(&signal("SettingChanged"))).unwrap(), None);
         d.handle(scheme(first, 1)).unwrap();
         assert_eq!(d.handle(scale(first + 1, 1.0)).unwrap(), None, "stale");
         let (again, _) = d.pending.expect("read again");
         assert_eq!(again, first + 2);
+    }
+
+    /// The bus's NameAcquired, sent to every new connection before the
+    /// answers, isn't a change: the first answers are used.
+    #[test]
+    fn name_acquired_isnt_a_change() {
+        use crate::dbus::tests::{fake_bus, signal};
+        let first = [
+            signal("NameAcquired"),
+            scheme_bytes(5, 2),
+            scale_bytes(6, 1.5),
+        ]
+        .concat();
+        let addr = fake_bus(
+            "desktop-acquired",
+            vec![(Duration::ZERO, first)],
+            false,
+            false,
+        );
+        let (desktop, now) = Desktop::connect_at(vec![addr]).expect("connected");
+        assert_eq!(now, LIGHT_LARGE);
+        assert_eq!(desktop.pending, None, "read again for NameAcquired");
     }
 
     /// A portal slower than `TIMEOUT` holds up the window no longer than
@@ -307,8 +337,8 @@ mod tests {
         use crate::dbus::tests::{fake_bus, wait_for};
         use std::os::fd::AsRawFd;
         use std::time::Instant;
-        let answers = vec![scheme_bytes(5, 2), scale_bytes(6, 1.5)];
-        let addr = fake_bus("desktop-slow", TIMEOUT * 3, answers, false);
+        let answers = [scheme_bytes(5, 2), scale_bytes(6, 1.5)].concat();
+        let addr = fake_bus("desktop-slow", vec![(TIMEOUT * 3, answers)], false, false);
         let start = Instant::now();
         let (mut desktop, now) = Desktop::connect_at(vec![addr]).expect("connected");
         let took = start.elapsed();
