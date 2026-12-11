@@ -54,5 +54,3 @@ for name in ("Power", "Copy", "Paste"):
     if not action.do_action(0):
         fail(f"pressing {name} failed")
     print(f"ok: pressed {name}")
-# Give the host time to log the presses.
-time.sleep(0.3)

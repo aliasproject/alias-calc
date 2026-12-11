@@ -24,8 +24,8 @@ if [[ ${1:-} != --inside ]]; then
     [[ -f $path ]] && conf=$path && break
   done
   if [[ -z $registryd || -z $conf ]] || ! command -v dbus-run-session >/dev/null ||
-    ! python3 -c 'import gi; gi.require_version("Atspi", "2.0")' 2>/dev/null; then
-    echo "skipped: needs dbus-run-session, at-spi2-registryd and python3-gi with Atspi" >&2
+    ! python3 -c 'import gi, os; os.eventfd; gi.require_version("Atspi", "2.0")' 2>/dev/null; then
+    echo "skipped: needs dbus-run-session, at-spi2-registryd and Python 3.10+ with gi and Atspi" >&2
     exit 77
   fi
   lib=${1:-}
@@ -65,12 +65,16 @@ sleep 0.3
 
 python3 -I "$here/host.py" "$lib" >"$scratch/host.log" 2>&1 &
 pids+=($!)
-for _ in $(seq 50); do grep -q ready "$scratch/host.log" && break; sleep 0.05; done
+for _ in $(seq 200); do grep -q ready "$scratch/host.log" && break; sleep 0.05; done
+grep -q ready "$scratch/host.log" ||
+  { echo "FAIL: the host didn't start" >&2; cat "$scratch/host.log" >&2; exit 1; }
 
 python3 -I "$here/driver.py"
 
 # REQUEST_PRESS (2) for buttons 1, 2 and 3: Power, Copy and Paste.
+# Presses arrive on AccessKit's thread: give them up to 5 s.
 for button in 1 2 3; do
+  for _ in $(seq 100); do grep -qx "request 2 $button" "$scratch/host.log" && break; sleep 0.05; done
   grep -qx "request 2 $button" "$scratch/host.log" ||
     { echo "FAIL: the host saw no press of button $button" >&2; cat "$scratch/host.log" >&2; exit 1; }
 done
