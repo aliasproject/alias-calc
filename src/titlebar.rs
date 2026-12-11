@@ -96,10 +96,17 @@ pub enum Hit {
 pub struct Looks {
     /// Under the pointer.
     pub hover: Option<Button>,
-    /// Held down with the pointer, or the keyboard.
+    /// Held down with the pointer. (Space and Enter press at once.)
     pub pressed: Option<Button>,
     /// With keyboard focus, when the ring shows.
     pub focus: Option<Button>,
+}
+
+/// The logical height the bar takes at this scale: its height snapped to
+/// whole buffer pixels, as drawn, so the calculator below lines up with
+/// what's hit-tested.
+pub fn offset(text_scale: f32, scale: f32) -> f32 {
+    (height(text_scale) * scale).round() / scale
 }
 
 /// The bar's logical height at this text scale. Larger text never makes
@@ -290,7 +297,13 @@ impl Bar {
                 (px + pw / 2.0, py + ph / 2.0),
                 (s(GLYPH * k)).round(),
                 (s(STROKE * k)).round().max(1.0),
-                ink,
+                // On a fill, function: the theme guarantees it there
+                // (Palette::new), and muted isn't checked on keys.
+                if fill.is_some() {
+                    palette.function
+                } else {
+                    ink
+                },
             );
         }
     }
@@ -359,7 +372,7 @@ pub fn move_focus(bar: Option<&Bar>, from: Focus, how: ui::Move) -> Focus {
 
 /// Draws the whole window into `bytes`, an ARGB8888 buffer of `pixels`
 /// (width, height): the bar on top when there is one, and the calculator
-/// in the rest, laid out for the logical size left below the bar. `size`
+/// in the rows left below it, laid out for their logical height. `size`
 /// is the window's logical size and `scale` buffer pixels per logical
 /// pixel. src/window.rs and `--render` both draw through this.
 #[allow(clippy::too_many_arguments)]
@@ -369,16 +382,13 @@ pub fn draw_window(
     fonts: &mut Fonts,
     palette: &Palette,
     view: &View,
-    (width, height_): (f32, f32),
+    (width, _): (f32, f32),
     scale: f32,
     bar: Option<(&Bar, Looks)>,
 ) {
-    let (bar_px, bar_h) = match bar {
-        Some(_) => {
-            let h = height(view.text_scale).min(height_);
-            (((h * scale).round() as usize).min(ph), h)
-        }
-        None => (0, 0.0),
+    let bar_px = match bar {
+        Some(_) => ((offset(view.text_scale, scale) * scale).round() as usize).min(ph),
+        None => 0,
     };
     let (top, rest) = bytes.split_at_mut(bar_px * pw * 4);
     if let Some((bar, looks)) = bar {
@@ -399,7 +409,7 @@ pub fn draw_window(
         fonts,
         palette,
         view,
-        (width, height_ - bar_h),
+        (width, (ph - bar_px) as f32 / scale),
         scale,
     );
 }
@@ -700,6 +710,35 @@ mod tests {
         assert_eq!(at(&focused, w, (276 + 4, 20)), p.background.pixel());
         // The glyph's centre, on the cross: drawn in function.
         assert_eq!(at(&plain, w, (298, 22)), p.function.pixel());
+    }
+
+    #[test]
+    fn a_hovered_glyph_is_function_even_when_inactive() {
+        // Muted is only checked on the background, not on the key fill.
+        let p = Palette::default();
+        let bar = Bar {
+            active: false,
+            ..Bar::default()
+        };
+        let (bytes, w, _) = drawn(
+            Looks {
+                hover: Some(Button::Close),
+                ..Looks::default()
+            },
+            bar,
+        );
+        assert_eq!(at(&bytes, w, (298, 22)), p.function.pixel());
+    }
+
+    #[test]
+    fn the_offset_is_whole_buffer_rows() {
+        // At 110% the bar takes 48 rows, so the calculator starts 48 / 1.1
+        // logical pixels down, not 44.
+        for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+            let rows = offset(1.0, scale) * scale;
+            assert!((rows - rows.round()).abs() < 1e-3, "{scale}: {rows}");
+        }
+        assert_eq!((offset(1.0, 1.1) * 1.1).round(), 48.0);
     }
 
     #[test]

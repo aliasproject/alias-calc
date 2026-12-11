@@ -4,6 +4,7 @@ launches per case, median and range. Cases: the baseline binary (from
 before the title bar) and the binary under test."""
 
 import os
+import select
 import shutil
 import statistics
 import subprocess
@@ -17,12 +18,19 @@ def launch(cmd, env):
     start = time.monotonic()
     p = subprocess.Popen(cmd, env=env, stderr=subprocess.PIPE, text=True)
     first = None
-    for line in p.stderr:
-        if "frame committed" in line:
+    # A build that never draws must not hang the run: give up after 10 s.
+    os.set_blocking(p.stderr.fileno(), False)
+    buffered = ""
+    while first is None and time.monotonic() - start < 10 and p.poll() is None:
+        if not select.select([p.stderr], [], [], 0.5)[0]:
+            continue
+        buffered += p.stderr.read() or ""
+        if "frame committed" in buffered:
             first = (time.monotonic() - start) * 1000
-            break
     time.sleep(1)
     rss = None
+    if p.poll() is not None:
+        return first, 0
     with open(f"/proc/{p.pid}/status") as f:
         for line in f:
             if line.startswith("VmRSS:"):

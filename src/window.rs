@@ -771,6 +771,13 @@ impl App {
                 self.focus_visible = true;
                 self.press(ui::action(cell));
             }
+            // A tree from before the bar changed can name a button that
+            // isn't there now: that press does nothing.
+            a11y::Request::Press(a11y::Target::Frame(button))
+            | a11y::Request::FocusFrame(button)
+                if !self
+                    .bar
+                    .is_some_and(|bar| bar.buttons().any(|b| b == button)) => {}
             a11y::Request::Press(a11y::Target::Frame(button)) => {
                 self.bar_focus = Some(button);
                 self.focus_visible = true;
@@ -813,7 +820,7 @@ impl App {
         let expression = self.calc.expression();
         let display = self.calc.display();
         // The keys sit below the bar.
-        let bar_height = self.bar_height();
+        let bar_height = self.bar_offset();
         let mut keys = ui::key_rects(&self.fonts, self.content_size(), self.text_scale);
         for key in keys.iter_mut().flatten() {
             key.1 += bar_height;
@@ -910,7 +917,7 @@ impl App {
     fn button_under_pointer(&self) -> Option<(usize, usize)> {
         let (x, y) = self.mouse_at;
         // The calculator is laid out below the bar.
-        let y = y as f32 - self.bar_height();
+        let y = y as f32 - self.bar_offset();
         if y < 0.0 {
             return None;
         }
@@ -932,11 +939,23 @@ impl App {
         }
     }
 
+    /// How far down the calculator starts: the bar as drawn, in whole
+    /// buffer pixels (titlebar::offset); 0 without one.
+    fn bar_offset(&self) -> f32 {
+        match self.bar {
+            Some(_) => {
+                let scale = self.pixel_size().0 as f32 / self.size.0 as f32;
+                titlebar::offset(self.text_scale, scale)
+            }
+            None => 0.0,
+        }
+    }
+
     /// The calculator's logical size: the window less the bar.
     fn content_size(&self) -> (f32, f32) {
         (
             self.size.0 as f32,
-            (self.size.1 as f32 - self.bar_height()).max(1.0),
+            (self.size.1 as f32 - self.bar_offset()).max(1.0),
         )
     }
 
