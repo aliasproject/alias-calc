@@ -59,6 +59,7 @@ use crate::clipboard::{self, Paste, Progress};
 use crate::engine::{Calc, Key, Op};
 use crate::input;
 use crate::render::{Canvas, Fonts};
+use crate::status::Status;
 use crate::textsize;
 use crate::theme;
 use crate::trace;
@@ -176,6 +177,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         focus: None,
         focus_visible: false,
         access: None,
+        status: None,
         a11y_checked: false,
         input_serial: None,
         keyboard_focused: false,
@@ -260,6 +262,8 @@ fn event_loop(
         let paste_fd = paste.as_ref().map(|p| p.fd());
         let mut access = app.access.take();
         let access_fd = access.as_ref().map(|a| a.fd());
+        let mut status = app.status.take();
+        let status_fd = status.as_ref().map(|s| s.fd());
         let flags = if unsent {
             PollFlags::IN | PollFlags::OUT
         } else {
@@ -292,6 +296,9 @@ fn event_loop(
             access_fd
                 .as_ref()
                 .map_or_else(idle, |f| PollFd::new(f, PollFlags::IN)),
+            status_fd
+                .as_ref()
+                .map_or_else(idle, |f| PollFd::new(f, PollFlags::IN)),
         ];
         let polled = poll(&mut fds, timeout.as_ref());
         let wayland_revents = fds[0].revents();
@@ -299,6 +306,7 @@ fn event_loop(
         let theme_ready = theme_fd.is_some() && !fds[1].revents().is_empty();
         let paste_ready = paste_fd.is_some() && !fds[2].revents().is_empty();
         let access_ready = access_fd.is_some() && !fds[3].revents().is_empty();
+        let status_ready = status_fd.is_some() && !fds[4].revents().is_empty();
         drop(theme_fd);
         drop(paste_fd);
         drop(access_fd);
@@ -307,6 +315,19 @@ fn event_loop(
             _ => Vec::new(),
         };
         app.access = access;
+        if status_ready && let Some(watch) = &mut status {
+            match watch.changed() {
+                // Turned on: the bridge starts, and the watch ends.
+                Ok(Some(true)) => {
+                    status = None;
+                    app.start_access();
+                }
+                Ok(_) => {}
+                // The bus went away: stop watching.
+                Err(_) => status = None,
+            }
+        }
+        app.status = status;
         // Before anything that can `continue`, so the paste is never lost.
         if paste_ready && let Some(mut reading) = paste.take() {
             paste = app.paste_progress(reading.read(), reading);
@@ -403,6 +424,9 @@ struct App {
     focus_visible: bool,
     /// The screen reader bridge, only when one is running (crate::a11y).
     access: Option<Access>,
+    /// While accessibility is off: the session bus connection that hears
+    /// it turn on (crate::status).
+    status: Option<Status>,
     /// Whether the check for a screen reader has run (after the first
     /// frame).
     a11y_checked: bool,
@@ -578,15 +602,31 @@ impl App {
         self.dirty = true;
     }
 
-    /// Starts the screen reader bridge if a screen reader is running.
+    /// Starts the screen reader bridge if accessibility is on, or watches
+    /// for it to turn on.
     fn start_a11y(&mut self) {
         self.a11y_checked = true;
-        if a11y::wanted() {
-            self.access = Access::start();
-            if let Some(access) = &mut self.access {
-                access.window_focused(self.keyboard_focused);
-                trace::mark("screen reader bridge started");
-            }
+        match a11y::forced() {
+            Some(true) => self.start_access(),
+            Some(false) => {}
+            None => match Status::connect() {
+                Some((_, true)) => self.start_access(),
+                Some((status, false)) => {
+                    self.status = Some(status);
+                    trace::mark("accessibility off: watching the session bus");
+                }
+                None => {}
+            },
+        }
+    }
+
+    /// Loads the screen reader library and sends it what's on screen.
+    fn start_access(&mut self) {
+        self.access = Access::start();
+        if let Some(access) = &mut self.access {
+            access.window_focused(self.keyboard_focused);
+            trace::mark("screen reader bridge started");
+            self.update_a11y();
         }
     }
 

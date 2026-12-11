@@ -1,0 +1,158 @@
+#!/bin/bash
+# Inside isolate (bench/screen-reader/run): every case, for every option.
+set -uo pipefail
+bin=$1 out=$2
+opts="proc procget dbus busctl sdbus"
+watchers="dbus busctl sdbus"
+tmp=$(mktemp -d -p "$XDG_RUNTIME_DIR")
+pids=()
+cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; }
+trap cleanup EXIT
+
+say() { printf '%s\n' "$1" >> "$out"; }
+set_prop() {
+    busctl --user call org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties \
+        Set ssv org.a11y.Status "$1" b "$2" >/dev/null
+}
+# IsEnabled is what Orca sets; ScreenReaderEnabled is what GNOME's settings
+# set. set_sr sets both, so busctl and sdbus (which read only the latter)
+# see the same states as the rest.
+set_sr() { set_prop IsEnabled "$1"; set_prop ScreenReaderEnabled "$1"; }
+ms_since() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
+# One check under the given environment: its answer and how long it took.
+probe() {
+    local case=$1 o=$2; shift 2
+    local t0 r; t0=$(date +%s%N)
+    r=$(env "$@" timeout 5 "$bin/$o" 2>/dev/null) || r='{"option":"'$o'","enabled":"timeout"}'
+    say "{\"case\":\"$case\",\"ms\":$(ms_since "$t0"),\"result\":$r}"
+}
+
+# 1. The property, either way.
+for state in false true; do
+    set_sr "$state"
+    for o in $opts; do probe "property-$state" "$o"; done
+done
+
+# 1b. Only one of the two: as Orca leaves it (IsEnabled), and as GNOME's
+# settings leave it (ScreenReaderEnabled).
+for prop in IsEnabled ScreenReaderEnabled; do
+    set_sr false; set_prop "$prop" true
+    for o in $opts; do probe "only-$prop" "$o"; done
+done
+
+# 2. A process named orca, with the property false (what option 1 sees).
+set_sr false
+cp /usr/bin/sleep "$tmp/orca"
+"$tmp/orca" 60 & orca=$!; pids+=("$orca")
+for o in $opts; do probe orca-process-property-false "$o"; done
+kill "$orca"
+
+# 3. A session bus with no org.a11y.Bus, where it's activatable: nothing may
+# start it. busctl with --auto-start=yes is the control that it would.
+mkdir -p "$tmp/services"
+cat > "$tmp/services/org.a11y.Bus.service" <<SVC
+[D-BUS Service]
+Name=org.a11y.Bus
+Exec=/bin/sh -c 'echo started >> $tmp/activated; sleep 2'
+SVC
+cat > "$tmp/bus2.conf" <<CONF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$tmp/bus2</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>$tmp/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+CONF
+# A fresh bus for each, so a pending activation can't hide the next one.
+# The control, busctl with --auto-start=yes, shows the check can see one.
+for o in control $opts; do
+    dbus-daemon --config-file="$tmp/bus2.conf" --nofork & d=$!
+    for _ in $(seq 100); do [[ -S $tmp/bus2 ]] && break; sleep 0.02; done
+    : > "$tmp/activated"
+    if [[ $o == control ]]; then
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$tmp/bus2" timeout 3 busctl --user --auto-start=yes \
+            --timeout=1 get-property org.a11y.Bus /org/a11y/bus org.a11y.Status \
+            ScreenReaderEnabled >/dev/null 2>&1
+    else
+        probe no-a11y-bus "$o" DBUS_SESSION_BUS_ADDRESS="unix:path=$tmp/bus2"
+    fi
+    sleep 0.3
+    say "{\"case\":\"no-a11y-bus-activated\",\"option\":\"$o\",\"started\":$(grep -c . "$tmp/activated")}"
+    kill "$d"; wait "$d" 2>/dev/null; rm -f "$tmp/bus2"
+done
+
+# 4. A socket that accepts and never answers, and no bus at all.
+python3 -I -c '
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(8)
+held = []
+while True:
+    held.append(s.accept()[0])
+' "$tmp/silent" & pids+=($!)
+for _ in $(seq 100); do [[ -S $tmp/silent ]] && break; sleep 0.02; done
+mkdir -p "$tmp/empty"
+for o in $opts; do
+    probe silent-bus "$o" DBUS_SESSION_BUS_ADDRESS="unix:path=$tmp/silent"
+    probe no-bus "$o" DBUS_SESSION_BUS_ADDRESS="unix:path=$tmp/none" XDG_RUNTIME_DIR="$tmp/empty"
+done
+
+# 5. Cost of one check, with the property true: user-space instructions
+# (whole process, children included), 10 runs each.
+set_sr true
+for o in empty $opts; do
+    for i in $(seq 10); do
+        n=$(perf stat -x, -e instructions:u "$bin/$o" 2>&1 >/dev/null | awk -F, '/instructions/ && $1 ~ /^[0-9]+$/ {s += $1} END {print s + 0}')
+        # (A hybrid CPU reports one line per core type; the other says <not counted>.)
+        say "{\"case\":\"instructions\",\"option\":\"$o\",\"run\":$i,\"count\":${n:-null}}"
+    done
+done
+
+# 6. Watching: start each watcher with the property false, then 30 s idle
+# (context switches, every process it runs), then flip it twice.
+set_sr false
+ctx() {  # voluntary + involuntary switches of a process and its children
+    local total=0 p
+    for p in "$1" $(cat /proc/"$1"/task/*/children 2>/dev/null); do
+        total=$(( total + $(awk '/ctxt_switches/ {s += $2} END {print s+0}' /proc/"$p"/status 2>/dev/null || echo 0) ))
+    done
+    echo "$total"
+}
+procs_of() { echo $(( 1 + $(cat /proc/"$1"/task/*/children 2>/dev/null | wc -w) )); }
+declare -A wpid
+for o in $watchers; do
+    "$bin/$o" watch > "$tmp/watch.$o" 2>/dev/null & wpid[$o]=$!; pids+=($!)
+done
+for o in $watchers; do
+    for _ in $(seq 200); do [[ -s $tmp/watch.$o ]] && break; sleep 0.02; done
+done
+sleep 1
+declare -A before
+for o in $watchers; do before[$o]=$(ctx "${wpid[$o]}"); done
+sleep 30
+for o in $watchers; do
+    say "{\"case\":\"idle-30s\",\"option\":\"$o\",\"context_switches\":$(( $(ctx "${wpid[$o]}") - ${before[$o]} )),\"processes\":$(procs_of "${wpid[$o]}"),\"threads\":$(awk '/^Threads/ {print $2}' /proc/"${wpid[$o]}"/status),\"vmrss_kb\":$(awk '/^VmRSS/ {print $2}' /proc/"${wpid[$o]}"/status)}"
+done
+# Late: as Orca starts (IsEnabled only), then everything off again.
+for step in IsEnabled:true all:false; do
+    declare -A lines
+    for o in $watchers; do lines[$o]=$(wc -l < "$tmp/watch.$o"); done
+    state=${step#*:}
+    t0=$(date +%s%N)
+    if [[ $step == all:* ]]; then set_sr "$state"; else set_prop "${step%%:*}" "$state"; fi
+    for o in $watchers; do
+        seen=null
+        for _ in $(seq 300); do
+            if (( $(wc -l < "$tmp/watch.$o") > ${lines[$o]} )); then seen=$(ms_since "$t0"); break; fi
+            sleep 0.01
+        done
+        say "{\"case\":\"late-$state\",\"option\":\"$o\",\"seen_ms\":$seen,\"line\":$(tail -n1 "$tmp/watch.$o")}"
+    done
+done
+echo "done: $(wc -l < "$out") results in $out"

@@ -1,0 +1,24 @@
+#!/bin/bash
+# Checks the app's accessibility watch (src/status.rs) against a real
+# session bus, in a private session (`isolate`): bus.py stands in for
+# at-spi-bus-launcher with both of org.a11y.Status's properties off, and
+# the ignored test watches_the_session_bus turns each on with busctl and
+# must hear it.
+#
+#   a11y/tests/atspi/status
+#
+# Exits 77 (skipped) when `isolate` can't run. Needs busctl.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+command -v busctl >/dev/null || { echo "skip: no busctl" >&2; exit 77; }
+test=$(cargo test -q --no-run --message-format=json -p alias-calc --bin alias-calc \
+    --manifest-path "$root/Cargo.toml" |
+  python3 -c 'import json,sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["kind"] == ["bin"]:
+        print(m["executable"])')
+[[ -x $test ]] || { echo "no test binary" >&2; exit 2; }
+export ISOLATE_A11Y_ENABLED=0 ISOLATE_SCREEN_READER=0
+exec "$here/isolate" "$test" --ignored --exact status::tests::watches_the_session_bus --nocapture

@@ -9,6 +9,7 @@ mod clipboard;
 mod engine;
 mod input;
 mod render;
+mod status;
 mod textsize;
 mod theme;
 mod trace;
