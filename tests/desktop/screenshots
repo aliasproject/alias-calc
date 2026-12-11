@@ -1,0 +1,20 @@
+#!/bin/bash
+# Screenshots of the app following the desktop, in a throwaway container:
+# headless sway, tests/desktop/portal.py as the settings portal, and
+# grim. Writes dark, light, light-large (text 1.5x) and switch-before/after
+# (dark, then the desktop switching to light while the app runs) to OUT,
+# and prints first-frame times from the app's trace for each path: a
+# sanity check, not a benchmark.
+#
+#   tests/desktop/screenshots BINARY [BEFORE-BINARY] [OUT]
+#
+# BEFORE-BINARY (default: BINARY) is timed for comparison. Uses the image
+# from packaging/desktops/Dockerfile (alias-calc-desk:local), with
+# --cap-add SYS_NICE for sway's file capability.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath -m "${3:-${XDG_CACHE_HOME:-$HOME/.cache}/alias-calc-screenshots}"); mkdir -p "$out"
+w=$(mktemp -d "$out/w.XXXX"); trap 'rm -rf "$w"' EXIT
+cp "$1" "$w/alias-calc"; cp "${2:-$1}" "$w/alias-calc-before"
+cp "$here/portal.py" "$w/"; cp "$here/inside" "$w/shots.sh"
+docker run --rm --cap-add SYS_NICE -v "$w":/w:ro -v "$out":/out alias-calc-desk:local /w/shots.sh

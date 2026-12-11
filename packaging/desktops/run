@@ -1,0 +1,31 @@
+#!/bin/bash
+# Runs a built alias-calc under headless sway, KWin (--virtual), weston and
+# COSMIC (cosmic-comp nested inside headless sway: it has no headless backend),
+# each in a throwaway Arch container with its own XDG_RUNTIME_DIR and
+# session bus: never the live desktop. Prints the first-frame trace, whether
+# the compositor offered server-side decorations, a keyboard and clipboard
+# check (wtype and wl-clipboard, where the compositor supports them), and
+# that the app was still running; screenshots land in OUT/<compositor>/
+# where the compositor allows grim. Not covered: scaling and the screen
+# reader (a11y/tests/atspi/window checks that on weston, in CI).
+#
+#   packaging/desktops/run BINARY [OUT]
+#
+# Needs Docker. The image is built on first use, and again whenever the
+# Dockerfile changes: its tag carries the Dockerfile's hash.
+# --cap-add SYS_NICE: sway and kwin_wayland carry cap_sys_nice, and exec
+# fails without it in the container's bounding set.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+bin=$(realpath "$1"); out=$(realpath -m "${2:-${XDG_CACHE_HOME:-$HOME/.cache}/alias-calc-desktops}")
+mkdir -p "$out"
+image=alias-calc-desk:$(sha256sum "$here/Dockerfile" | cut -c1-12)
+docker image inspect "$image" >/dev/null 2>&1 || docker build -t "$image" "$here"
+w=$(mktemp -d "$out/w.XXXX")
+# The container runs as root: hand what it wrote back, even after a failure.
+trap 'rm -rf "$w"; docker run --rm -v "$out":/out "$image" chown -R "$(id -u):$(id -g)" /out' EXIT
+cp "$bin" "$w/alias-calc"; cp "$here/inside" "$w/desk.sh"
+for c in sway kwin weston cosmic; do
+  echo "== $c"
+  docker run --rm --cap-add SYS_NICE -v "$w":/w:ro -v "$out":/out "$image" /w/desk.sh "$c"
+done

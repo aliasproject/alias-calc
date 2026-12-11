@@ -1,0 +1,22 @@
+#!/bin/bash
+# ALI-2345's harness: builds the five option binaries (and an empty one, the
+# floor) with alias-calc's release profile, then measures each inside
+# a11y/tests/atspi/isolate: a private session bus and AT-SPI stand-in in a
+# scratch XDG_RUNTIME_DIR, never the live session.
+#
+#   bench/screen-reader/run OUT.jsonl
+#
+# Every measurement is a count (instructions, context switches, bytes), so
+# it can run anywhere; wall time is only used for the pass marks' "within
+# 100 ms / 1 s", which are coarse. Results: one JSON object per line.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath -m "${1:?usage: run OUT.jsonl}")
+target=${CARGO_TARGET_DIR:-$here/../../target/screen-reader-bench}
+CARGO_TARGET_DIR=$target cargo build --release --locked -q --manifest-path "$here/Cargo.toml"
+bin=$target/release
+: > "$out"
+for o in empty proc procget dbus busctl sdbus; do
+    printf '{"case":"size","option":"%s","bytes":%s}\n' "$o" "$(stat -c %s "$bin/$o")" >> "$out"
+done
+exec "$here/../../a11y/tests/atspi/isolate" "$here/session" "$bin" "$out"

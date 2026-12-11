@@ -1,0 +1,76 @@
+# Maintainer: Alias Project
+#
+# Alias Calc for the AUR (ALI-2350): a tiny, instant calculator for Wayland
+# desktops, by Alias Project. Rust, a plain Wayland client drawn on the CPU.
+# Kept in alias-calc's repo (packaging/aur/); the AUR's copy is pushed from
+# here by hand. It follows aliasOS's own PKGBUILD (aliasos-pkgs,
+# pkgbuilds/alias-calc), built from source at a signed tag.
+#
+# Versioning: pkgver is the release tag without its v (git tag -s, signed
+# with an SSH key), and _commit is the commit that tag names. prepare()
+# refuses to build if the tag has moved: makepkg's ?signed can't check SSH
+# signatures, so the pinned commit is the check. pkgrel resets to 1 whenever
+# pkgver changes. After changing either, regenerate .SRCINFO with
+# makepkg --printsrcinfo > .SRCINFO.
+pkgname=alias-calc
+_commit='59d1ace998c6b85fa2b904dbc3fc4906907839e3'
+pkgver=0.1.2
+pkgrel=1
+pkgdesc='A tiny, instant calculator for Wayland desktops'
+arch=('x86_64' 'aarch64')
+url='https://github.com/aliasproject/alias-calc'
+license=('MIT' 'OFL-1.1')
+# Linked: glibc, libgcc (libgcc_s) and libxkbcommon. The Wayland client is pure Rust,
+# so libwayland isn't needed. The screen reader library
+# (/usr/lib/alias-calc/libalias_calc_a11y.so, loaded only while a screen
+# reader runs) speaks D-Bus in pure Rust and links only glibc and libgcc.
+depends=(
+  'glibc'
+  'libgcc'
+  'hicolor-icon-theme'
+  'libxkbcommon'
+)
+optdepends=('orca: screen reader support')
+makedepends=('git' 'python' 'rust')
+# The release profile already does fat LTO, panic=abort and strips.
+options=('!lto' '!debug')
+source=("alias-calc::git+https://github.com/aliasproject/alias-calc.git#tag=v${pkgver}")
+sha256sums=('SKIP')
+
+prepare() {
+  cd alias-calc
+  [[ $(git rev-parse HEAD) == "$_commit" ]] || { echo "v$pkgver is not $_commit" >&2; return 1; }
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd alias-calc
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p alias-calc
+  cargo build --frozen --profile release-a11y -p alias-calc-a11y
+  # The licence notices of every crate built in (releases from 0.1.3 have
+  # the generator).
+  if [[ -x packaging/tools/third-party-licenses ]]; then
+    CARGO_NET_OFFLINE=true packaging/tools/third-party-licenses \
+      "$(rustc -vV | sed -n 's/host: //p')" > THIRD-PARTY-LICENSES
+  fi
+}
+
+check() {
+  cd alias-calc
+  # --version exits before any window: the binary and its libraries load.
+  target/release/alias-calc --version | grep -qx "alias-calc $pkgver"
+}
+
+package() {
+  cd alias-calc
+  PREFIX=/usr DESTDIR="$pkgdir" BIN=target/release/alias-calc \
+    LIB=target/release-a11y/libalias_calc_a11y.so ./install.sh
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+  if [[ -f THIRD-PARTY-LICENSES ]]; then
+    install -Dm644 THIRD-PARTY-LICENSES "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-LICENSES"
+  fi
+}

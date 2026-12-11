@@ -1,12 +1,11 @@
-//! Screen reader support. AccessKit, which speaks AT-SPI to Orca, lives in
-//! a separate library (`a11y/`, `libalias_calc_a11y.so`) that's loaded with
-//! dlopen only when a screen reader is running, checked once after the
-//! first frame, or when `ALIAS_CALC_A11Y=1` asks for it (a test driver
+//! Screen reader support. AccessKit, which speaks AT-SPI to a screen reader,
+//! lives in a separate library (`a11y/`, `libalias_calc_a11y.so`) that's
+//! loaded with dlopen only when accessibility is on (crate::status: checked
+//! after the first frame, then watched, so a screen reader started later is
+//! found too), or when `ALIAS_CALC_A11Y=1` asks for it (a test driver
 //! working through AT-SPI, with no screen reader). Without either,
-//! alias-calc stays one thread, 1 MB and 2.4 MiB; with one, the library adds
-//! three threads and about 2 MiB. Starting Orca later means relaunching the
-//! calculator: watching for it would cost a wakeup or a D-Bus connection
-//! for everyone else.
+//! alias-calc stays one thread; with one, the library adds three threads
+//! and about 2 MiB.
 //!
 //! The library's thread queues requests and writes to an eventfd that the
 //! event loop polls, so the calculator's state is only ever touched on the
@@ -22,37 +21,21 @@ use rustix::event::{EventfdFlags, eventfd};
 use crate::engine::{Key, Op};
 use crate::ui::{self, KEYS};
 
-/// Whether to load the library: `ALIAS_CALC_A11Y=1` asks for it, `0` turns
-/// it off, and otherwise it's whether a screen reader is running.
-pub fn wanted() -> bool {
-    asked(std::env::var_os("ALIAS_CALC_A11Y").as_deref()).unwrap_or_else(screen_reader_running)
+/// Whether `ALIAS_CALC_A11Y` decides: 1 loads the library, 0 keeps it
+/// off, and otherwise (`None`) it follows the session's accessibility
+/// status.
+pub fn forced() -> Option<bool> {
+    asked(std::env::var_os("ALIAS_CALC_A11Y").as_deref())
 }
 
 /// What `ALIAS_CALC_A11Y` asks for: `Some(true)` for 1, `Some(false)` for 0,
-/// and `None` (look for a screen reader) when unset or anything else.
+/// and `None` when unset or anything else.
 fn asked(value: Option<&std::ffi::OsStr>) -> Option<bool> {
     match value?.as_encoded_bytes() {
         b"1" => Some(true),
         b"0" => Some(false),
         _ => None,
     }
-}
-
-/// Whether a screen reader is running: a process named `orca`. Reads only
-/// each process's 16-byte `comm`.
-pub fn screen_reader_running() -> bool {
-    let Ok(procs) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    procs.flatten().any(|entry| {
-        let name = entry.file_name();
-        name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
-            && std::fs::read(entry.path().join("comm")).is_ok_and(|comm| is_screen_reader(&comm))
-    })
-}
-
-fn is_screen_reader(comm: &[u8]) -> bool {
-    comm.strip_suffix(b"\n").unwrap_or(comm) == b"orca"
 }
 
 /// What the screen reader asked for.
@@ -566,13 +549,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_orca_by_its_process_name() {
-        assert!(is_screen_reader(b"orca\n"));
-        assert!(!is_screen_reader(b"orcax\n"));
-        assert!(!is_screen_reader(b"alias-calc\n"));
-    }
-
-    #[test]
     fn looks_beside_the_binary_then_under_its_prefix() {
         let home = candidates(Some(std::path::Path::new("/home/m/.local/bin/alias-calc")));
         assert_eq!(
@@ -602,11 +578,14 @@ mod budget {
     fn budget_screen_reader_check() {
         let start = std::time::Instant::now();
         for _ in 0..20 {
-            std::hint::black_box(super::screen_reader_running());
+            std::hint::black_box(crate::status::Status::connect().map(|(_, on)| on));
         }
         let each = start.elapsed() / 20;
         println!("screen reader check: {each:?}");
         // It runs after the first frame, before the first input is read.
+        // This is the check against whatever bus there is (none in CI);
+        // a bus that never answers is held to `status::TIMEOUT` by
+        // status::tests::a_slow_bus_is_off_for_now_then_heard.
         assert!(each.as_millis() < 5, "{each:?}");
     }
 }

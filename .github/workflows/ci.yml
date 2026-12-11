@@ -58,10 +58,6 @@ jobs:
       - run: cargo build --workspace --release --locked
       # The screen reader library as it's packaged: its own size-first profile.
       - run: cargo build --profile release-a11y --locked -p alias-calc-a11y
-      # The window-frame helper (feature libdecor): its own target dir, as
-      # install.sh builds it, so the feature never reaches alias-calc.
-      - run: cargo clippy --locked -p alias-calc --features libdecor --target-dir target/libdecor -- -D warnings
-      - run: cargo build --release --locked -p alias-calc --features libdecor --target-dir target/libdecor
       # aliasOS also runs on Apple Silicon: c_char is u8 there, so FFI
       # mistakes only show on aarch64. A type check needs no cross linker.
       - name: Type-check for aarch64
@@ -70,7 +66,6 @@ jobs:
         run: |
           rustup target add aarch64-unknown-linux-gnu
           cargo check --workspace --locked --target aarch64-unknown-linux-gnu
-          cargo check --locked -p alias-calc --features libdecor --target aarch64-unknown-linux-gnu --target-dir target/libdecor
       # The renderer's frame budget: only meaningful optimised, so it's
       # ignored in the debug test run.
       - name: Performance budgets
@@ -80,15 +75,18 @@ jobs:
         env:
           ALIAS_CALC_FRAME_BUDGET_US: "3000"
         run: cargo test --release --locked -- --ignored budget_ --test-threads=1 --nocapture
+      # Every crate built in has a licence notice for release tarballs.
+      - run: packaging/tools/third-party-licenses x86_64-unknown-linux-gnu > /dev/null
       - name: Scripts parse
         run: |
           python3 -m py_compile bench/calcbench.py a11y/tests/atspi/*.py
+          python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' packaging/tools/third-party-licenses
           bash -n bench/run
-          for script in isolate library run window window-session; do
+          for script in isolate library run status window window-session; do
             bash -n "a11y/tests/atspi/$script"
           done
           sh -n install.sh
-          for script in tests/frame/run tests/frame/inside; do bash -n "$script"; done
+          for script in packaging/desktops/run packaging/desktops/inside; do bash -n "$script"; done
       # A staged install and uninstall of the release build, as the
       # PKGBUILD does it, and the installed desktop entry checked.
       - name: Install and uninstall
@@ -102,6 +100,18 @@ jobs:
           grep -qx 'Exec="/usr/bin/alias-calc"' "$stage/usr/share/applications/com.aliasproject.calc.desktop"
           PREFIX=/usr DESTDIR="$stage" ./install.sh uninstall
           test "$(find "$stage" -type f | wc -l)" -eq 0
+          # As from a release tarball (release.yml): the built files beside
+          # install.sh, installed with no BIN, LIB or cargo.
+          tarball=$(mktemp -d)
+          cp -r install.sh packaging target/release/alias-calc \
+            target/release-a11y/libalias_calc_a11y.so "$tarball/"
+          rm -r "$tarball/packaging/icons/src"
+          (cd "$tarball" && PATH=/usr/bin:/bin PREFIX=/usr DESTDIR="$stage" ./install.sh)
+          test "$(find "$stage" -type f | wc -l)" -eq 6
+          cmp "$stage/usr/bin/alias-calc" target/release/alias-calc
+          (cd "$tarball" && PREFIX=/usr DESTDIR="$stage" ./install.sh uninstall)
+          test "$(find "$stage" -type f | wc -l)" -eq 0
+          rm -rf "$tarball"
           rm -rf "$stage"
 
   # The calculator as a screen reader or agent uses it: the release build on
@@ -131,6 +141,8 @@ jobs:
         run: a11y/tests/atspi/run target/release/libalias_calc_a11y.so
       - name: The window through AT-SPI
         run: a11y/tests/atspi/window target/release/alias-calc --tree atspi-tree.json
+      - name: A screen reader started after the window
+        run: a11y/tests/atspi/window target/release/alias-calc --late
       - name: Keep the accessibility tree
         if: always()
         uses: actions/upload-artifact@v4

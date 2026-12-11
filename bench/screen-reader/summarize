@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Tables from bench/screen-reader/run's JSON lines (one or more runs)."""
+import json, statistics as st, sys
+from collections import defaultdict
+
+def rows(path):
+    return [json.loads(l) for l in open(path) if l.strip()]
+
+runs = [rows(p) for p in sys.argv[1:]]
+opts = ["empty", "proc", "procget", "dbus", "busctl", "sdbus"]
+def seen(v):
+    """Late detection: a run that never saw the right answer says so."""
+    missed = sum(x is None for x in v)
+    return mr(v) + (f", **not seen in {missed} of {len(v)}**" if missed else "")
+def mr(v):
+    v = [x for x in v if x is not None]
+    return f"{st.median(v):,.0f} ({min(v):,.0f}–{max(v):,.0f})" if v else "–"
+size, ins, acc, rss, kids, idle, late, act = (defaultdict(list) for _ in range(8))
+for run in runs:
+    for r in run:
+        c, o = r["case"], r.get("option") or r.get("result", {}).get("option")
+        if c == "size": size[o].append(r["bytes"])
+        elif c == "instructions": ins[o].append(r["count"])
+        elif "result" in r:
+            acc[(c, o)].append((r["result"]["enabled"], r["ms"]))
+            if c == "property-true":
+                rss[o].append(int(r["result"]["vmhwm_kb"])); kids[o].append(r["result"]["children_maxrss_kb"])
+        elif c == "idle-30s": idle[o].append(r)
+        elif c.startswith("late-"): late[(c, o)].append(r["seen_ms"])
+        elif c == "no-a11y-bus-activated": act[o].append(r["started"])
+print(f"runs: {len(runs)}\n")
+print("| option | binary bytes (vs empty) | instructions:u, one check | peak RSS KiB | child peak RSS KiB |")
+print("|---|---|---|---|---|")
+for o in opts:
+    b = st.median(size[o]); e = st.median(size["empty"])
+    print(f"| {o} | {b:,.0f} (+{b-e:,.0f}) | {mr(ins[o])} | {mr(rss[o])} | {mr(kids[o])} |")
+cases = sorted({c for c, _ in acc})
+print("\n| case | " + " | ".join(opts[1:]) + " |\n|---|" + "---|" * (len(opts) - 1))
+for c in cases:
+    cells = []
+    for o in opts[1:]:
+        v = acc.get((c, o), [])
+        cells.append(", ".join(sorted({str(e) for e, _ in v})) + f" ({mr([m for _, m in v])} ms)" if v else "–")
+    print(f"| {c} | " + " | ".join(cells) + " |")
+print("\n| activation (times org.a11y.Bus was started) | " + " | ".join(f"{o}: {act[o]}" for o in act) + " |")
+print("\n| watcher | context switches in 30 s idle | processes | threads | RSS KiB | late IsEnabled on seen (ms) | late all off seen (ms) | org.a11y.Bus appears, on, seen (ms) |\n|---|---|---|---|---|---|---|---|")
+for o in ["dbus", "busctl", "sdbus"]:
+    i = idle[o]
+    print(f"| {o} | {mr([x['context_switches'] for x in i])} | {mr([x['processes'] for x in i])} | {mr([x['threads'] for x in i])} | {mr([x['vmrss_kb'] for x in i])} | {seen(late[('late-true', o)])} | {seen(late[('late-false', o)])} | {seen(late[('late-bus-appears', o)])} |")
