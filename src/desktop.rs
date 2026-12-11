@@ -376,6 +376,15 @@ mod tests {
     #[test]
     #[ignore = "needs a private bus: tests/desktop/run"]
     fn follows_the_desktop() {
+        // It changes the session bus's services: only ever inside its
+        // script's isolated session, never the desktop's.
+        assert!(
+            std::env::var_os("ALIAS_CALC_TEST_PORTAL_PY").is_some()
+                && !std::env::var("XDG_RUNTIME_DIR")
+                    .unwrap_or_default()
+                    .starts_with("/run/user/"),
+            "run this through its script (isolated), never on the desktop's session"
+        );
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         use std::process::{Child, Command, Stdio};
         use std::time::Instant;
