@@ -51,6 +51,15 @@ The binary is `target/release/alias-calc`. The aim is to link nothing beyond lib
 
 Screen reader support is a separate library, `target/release/libalias_calc_a11y.so` (the `a11y/` crate, with AccessKit). The calculator loads it only when Orca is running (or `ALIAS_CALC_A11Y=1` asks for it), from beside its binary, from `lib/alias-calc/` beside the binary's `bin/` (where `install.sh` puts it), or from `/usr/lib/alias-calc/`, so without a screen reader it costs nothing. A package installs it to `/usr/lib/alias-calc/`, built with its own size-first profile (`cargo build --profile release-a11y -p alias-calc-a11y`, into `target/release-a11y/`): 1.9 MB instead of 2.7 MB.
 
+### Window frames on GNOME
+
+GNOME's compositor doesn't draw window frames, so there a plain Wayland window has no title bar to move or close it by. For that case there's a helper, `alias-calc-libdecor`: the same app built with feature `libdecor` (`cargo build --release --features libdecor --target-dir target/libdecor`). It uses libwayland and [libdecor](https://gitlab.freedesktop.org/libdecor/libdecor) to draw the frame. `alias-calc` runs it only when the compositor offers no server-side frames (no `zxdg_decoration_manager_v1`), looking for it where it looks for the screen reader library, under the name `alias-calc-libdecor`. Everywhere else nothing changes, and `alias-calc` itself still links no Wayland or libdecor library.
+
+- **Optional:** libdecor is loaded only when the helper runs. Without libdecor, or without the helper, the window opens with no frame, as before.
+- **Turn it off:** set `ALIAS_CALC_LIBDECOR=0`.
+- **Cost:** see the ALI-2346 PR. In short, startup and memory are unchanged where the compositor draws frames. Where it doesn't, the frame adds libdecor's start-up, most of it its GTK plugin.
+- **Check it:** `tests/frame/run DIR` checks it on headless weston, mutter (GNOME's compositor) and sway, in throwaway containers. `DIR` holds `alias-calc` and `alias-calc-libdecor`. Add `--bench BASELINE` to time it.
+
 ## Install
 
 ```sh
@@ -58,7 +67,7 @@ Screen reader support is a separate library, `target/release/libalias_calc_a11y.
 ./install.sh uninstall
 ```
 
-It installs `bin/alias-calc`, the screen reader library in `lib/alias-calc/`, the desktop entry (`packaging/com.aliasproject.calc.desktop`, "Calculator" in the launcher) and the icons (`packaging/icons`). aliasOS packages it from the `alias-calc` PKGBUILD in aliasos-pkgs, which builds both first and then runs `PREFIX=/usr DESTDIR="$pkgdir" BIN=target/release/alias-calc LIB=target/release-a11y/libalias_calc_a11y.so ./install.sh`: with `BIN` and `LIB` set, nothing is built.
+It installs `bin/alias-calc`, the screen reader library and the frame helper in `lib/alias-calc/`, the desktop entry (`packaging/com.aliasproject.calc.desktop`, "Calculator" in the launcher) and the icons (`packaging/icons`). aliasOS packages it from the `alias-calc` PKGBUILD in aliasos-pkgs, which builds both first and then runs `PREFIX=/usr DESTDIR="$pkgdir" BIN=target/release/alias-calc LIB=target/release-a11y/libalias_calc_a11y.so ./install.sh`: with `BIN` and `LIB` set, nothing is built. To install the frame helper too, also set `FRAME=target/libdecor/release/alias-calc` and add libdecor to the package's optional dependencies.
 
 ## Benchmark
 

@@ -1,0 +1,32 @@
+#!/bin/bash
+# Checks the window frame on compositors that don't draw one, in throwaway
+# Arch containers with their own XDG_RUNTIME_DIR and session bus: never the
+# live desktop. For each of weston, mutter (GNOME's compositor, headless)
+# and sway, it runs alias-calc with alias-calc-libdecor beside it and
+# reports whether the helper took over, whether libdecor drew a frame, and
+# that the window was drawn; weston's screenshot lands in OUT/weston.png.
+#
+#   tests/frame/run DIR [OUT]          DIR holds alias-calc and alias-calc-libdecor
+#   tests/frame/run DIR [OUT] --bench BASELINE
+#                                      also times 10 launches of each path
+#                                      (tests/frame/bench.py); BASELINE is
+#                                      an alias-calc from before the helper
+#
+# Needs Docker. The image is built on first use and when the Dockerfile
+# changes. --cap-add SYS_NICE: sway carries cap_sys_nice.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+dir=$(realpath "$1"); out=$(realpath -m "${2:-${XDG_CACHE_HOME:-$HOME/.cache}/alias-calc-frame}")
+baseline=
+[[ ${3:-} == --bench ]] && baseline=$(realpath "${4:?--bench needs a baseline binary}")
+mkdir -p "$out"
+image=alias-calc-frame:$(sha256sum "$here/Dockerfile" | cut -c1-12)
+docker image inspect "$image" >/dev/null 2>&1 || docker build -t "$image" "$here"
+w=$(mktemp -d "$out/w.XXXX")
+trap 'rm -rf "$w"; docker run --rm -v "$out":/out "$image" chown -R "$(id -u):$(id -g)" /out' EXIT
+cp "$dir/alias-calc" "$dir/alias-calc-libdecor" "$here/inside" "$here/bench.py" "$w/"
+[[ $baseline ]] && cp "$baseline" "$w/baseline"
+for c in weston mutter sway; do
+  echo "== $c"
+  docker run --rm --cap-add SYS_NICE -v "$w":/w:ro -v "$out":/out "$image" /w/inside "$c" ${baseline:+bench}
+done

@@ -1,0 +1,64 @@
+#!/bin/bash
+# Inside the container (tests/frame/run): one compositor, headless, then the
+# frame checks, and with `bench` the timings. $1: weston | mutter | sway
+set -u
+comp=$1 bench=${2:-}
+export XDG_RUNTIME_DIR=/tmp/rt; mkdir -p -m 700 $XDG_RUNTIME_DIR
+exec dbus-run-session -- bash -s "$comp" "$bench" <<'SESSION'
+comp=$1 bench=$2
+case $comp in
+  weston) weston --backend=headless --renderer=pixman --width=1024 --height=768 --socket=wayland-1 --debug >/tmp/comp.log 2>&1 & ;;
+  mutter) mutter --headless --wayland --no-x11 --wayland-display=wayland-1 \
+            --virtual-monitor 1280x800 >/tmp/comp.log 2>&1 & ;;
+  sway) printf 'output HEADLESS-1 resolution 1280x800\n' > /tmp/sway.conf
+        WLR_BACKENDS=headless WLR_RENDERER=pixman sway -c /tmp/sway.conf >/tmp/comp.log 2>&1 & ;;
+esac
+for _ in $(seq 200); do [ -S $XDG_RUNTIME_DIR/wayland-1 ] && break; sleep 0.05; done
+[ -S $XDG_RUNTIME_DIR/wayland-1 ] || { echo "FAIL: $comp didn't start"; tail -5 /tmp/comp.log; exit 1; }
+sleep 1
+export WAYLAND_DISPLAY=wayland-1
+
+# The app as installed: the helper beside the binary.
+mkdir -p /tmp/app && cp /w/alias-calc /w/alias-calc-libdecor /tmp/app/
+WAYLAND_DEBUG=1 ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/app.log 2>&1 & app=$!
+sleep 2
+grep "\[trace\]" /tmp/app.log | grep -E "frame|running|globals|configured" | head -8
+echo "libdecor subsurfaces: $(grep -c 'wl_subcompositor#[0-9]*.get_subsurface' /tmp/app.log)"
+alive=$(kill -0 $app 2>/dev/null && echo yes || echo no); echo "running after 2 s: $alive"
+if [ $comp = weston ]; then
+  (cd /tmp && timeout 5 weston-screenshooter >/tmp/shot.log 2>&1 || tail -2 /tmp/shot.log)
+  shot=$(ls /tmp/wayland-screenshot-*.png 2>/dev/null | head -1)
+  [ -n "$shot" ] && cp "$shot" /out/weston.png && echo "screenshot saved" || echo "no screenshot"
+fi
+if [ $comp = sway ]; then
+  grim /out/sway.png 2>/dev/null && echo "screenshot saved"
+fi
+kill $app 2>/dev/null; wait $app 2>/dev/null
+
+# Without the helper installed: no frame, and the window still opens.
+mkdir -p /tmp/bare && cp /w/alias-calc /tmp/bare/
+ALIAS_CALC_TRACE=1 /tmp/bare/alias-calc >/tmp/bare.log 2>&1 & app=$!
+sleep 1
+echo "no helper: $(grep -oE "no frame: [^$]*" /tmp/bare.log | head -1); drew: $(grep -c "frame committed" /tmp/bare.log)"
+kill $app 2>/dev/null; wait $app 2>/dev/null
+
+# With ALIAS_CALC_LIBDECOR=0: no helper, as before.
+ALIAS_CALC_LIBDECOR=0 ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/off.log 2>&1 & app=$!
+sleep 1
+echo "ALIAS_CALC_LIBDECOR=0: $(grep -oE 'no frame: [^$]*|running alias-calc-libdecor' /tmp/off.log | head -1)"
+kill $app 2>/dev/null; wait $app 2>/dev/null
+
+# The same with only libdecor's cairo plugin (no GTK), for comparison.
+if [ $comp = weston ]; then
+  mkdir -p /tmp/cairo && ln -sf /usr/lib/libdecor/plugins-1/libdecor-cairo.so /tmp/cairo/
+  LIBDECOR_PLUGIN_DIR=/tmp/cairo /tmp/app/alias-calc >/dev/null 2>&1 & app=$!
+  sleep 2; rm -f /tmp/wayland-screenshot-*.png
+  (cd /tmp && timeout 5 weston-screenshooter >/dev/null 2>&1)
+  shot=$(ls /tmp/wayland-screenshot-*.png 2>/dev/null | head -1)
+  [ -n "$shot" ] && cp "$shot" /out/weston-cairo.png && echo "cairo screenshot saved"
+  kill $app 2>/dev/null; wait $app 2>/dev/null
+fi
+
+[ "$bench" = bench ] && python3 -I /w/bench.py "$comp"
+exit 0
+SESSION

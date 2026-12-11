@@ -35,6 +35,8 @@ use smithay_client_toolkit::seat::keyboard::{
 use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+// The helper's Toplevel has its own wl_surface and commit.
+#[cfg_attr(feature = "libdecor", allow(unused_imports))]
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::window::{
@@ -104,6 +106,13 @@ fn scaled((w, h): (u32, u32), text_scale: f32) -> (u32, u32) {
     ((w as f32 * k).round() as u32, (h as f32 * k).round() as u32)
 }
 
+/// The app's toplevel: an xdg window, or in the libdecor helper one that
+/// may have libdecor's frame (src/frame.rs).
+#[cfg(not(feature = "libdecor"))]
+type Toplevel = Window;
+#[cfg(feature = "libdecor")]
+type Toplevel = crate::frame::Toplevel;
+
 /// Fractional scales arrive as 120ths (`wp_fractional_scale_v1`).
 const SCALE_DENOMINATOR: u32 = 120;
 
@@ -113,6 +122,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
     let qh = queue.handle();
     trace::mark("globals");
+    // A compositor that won't draw the frame (GNOME): the libdecor helper
+    // takes over, if it's installed. It doesn't come back unless it can't.
+    #[cfg(not(feature = "libdecor"))]
+    if !crate::handoff::compositor_draws_frames(&globals) {
+        crate::handoff::run_helper();
+    }
 
     let compositor = CompositorState::bind(&globals, &qh)?;
     let xdg_shell = XdgShell::bind(&globals, &qh)?;
@@ -140,13 +155,27 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     // Larger aliasOS text means a larger window, so the layout holds.
     let text_scale = textsize::load();
-    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title(TITLE);
-    window.set_app_id(APP_ID);
-    window.set_min_size(Some(scaled(MIN_SIZE, text_scale)));
     // The first commit has no buffer: it asks the compositor for a
     // configure, and the first draw answers it.
-    window.commit();
+    #[cfg(not(feature = "libdecor"))]
+    let window = {
+        let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
+        window.set_title(TITLE);
+        window.set_app_id(APP_ID);
+        window.set_min_size(Some(scaled(MIN_SIZE, text_scale)));
+        window.commit();
+        window
+    };
+    #[cfg(feature = "libdecor")]
+    let window = crate::frame::Toplevel::new(
+        &conn,
+        surface,
+        |surface| xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh),
+        &std::ffi::CString::new(TITLE)?,
+        &std::ffi::CString::new(APP_ID)?,
+        scaled(MIN_SIZE, text_scale),
+        scaled(DEFAULT_SIZE, text_scale),
+    );
     trace::mark("window requested");
 
     // Parse the fonts while the compositor works on the configure.
@@ -219,6 +248,8 @@ fn event_loop(
     mut theme: Option<theme::Watch>,
 ) -> Result<(), Box<dyn Error>> {
     loop {
+        #[cfg(feature = "libdecor")]
+        app.frame_events();
         queue.dispatch_pending(app)?;
         if app.exit {
             return Ok(());
@@ -397,7 +428,7 @@ struct App {
     registry: RegistryState,
     outputs: OutputState,
     shm: Shm,
-    window: Window,
+    window: Toplevel,
     pool: SlotPool,
     buffer: Option<Buffer>,
     fonts: Fonts,
@@ -878,17 +909,42 @@ impl WindowHandler for App {
         configure: WindowConfigure,
         _: u32,
     ) {
+        self.resized(
+            configure.new_size.0.map(|w| w.get()),
+            configure.new_size.1.map(|h| h.get()),
+        );
+    }
+}
+
+impl App {
+    /// A configure: each axis the compositor leaves at None is ours to
+    /// choose.
+    fn resized(&mut self, w: Option<u32>, h: Option<u32>) {
         if !self.configured {
             trace::mark("configured");
         }
-        // Each axis the compositor leaves at 0 is ours to choose.
-        let w = configure.new_size.0.map_or(self.size.0, |w| w.get());
-        let h = configure.new_size.1.map_or(self.size.1, |h| h.get());
+        let w = w.unwrap_or(self.size.0);
+        let h = h.unwrap_or(self.size.1);
         self.size = (w.max(1), h.max(1));
         self.configured = true;
         // Every configure needs a commit to answer it, even when the size
         // is unchanged.
         self.dirty = true;
+    }
+
+    /// libdecor's events, which arrive on libwayland's own queue.
+    #[cfg(feature = "libdecor")]
+    fn frame_events(&mut self) {
+        let events = self.window.dispatch(self.size);
+        if let Some((w, h)) = events.configured {
+            self.resized(Some(w), Some(h));
+        }
+        if events.close {
+            self.exit = true;
+        }
+        if events.redraw {
+            self.dirty = true;
+        }
     }
 }
 

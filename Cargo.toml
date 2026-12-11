@@ -12,6 +12,19 @@ rust_decimal = { version = "1.43", default-features = false, features = ["std"] 
 rustix = { version = "1", default-features = false, features = ["std", "event", "fs", "pipe"] }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["xkbcommon"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# Only for the alias-calc-libdecor helper (feature `libdecor`): libwayland,
+# loaded with dlopen, which libdecor needs. alias-calc itself stays pure Rust.
+wayland-backend = { version = "0.3", optional = true, default-features = false }
+
+[features]
+# Builds alias-calc as alias-calc-libdecor, its stand-in where the
+# compositor won't draw window frames (GNOME): the same app with libwayland
+# and libdecor's frame (src/handoff.rs, src/frame.rs). Build it in its own
+# target dir, so the feature never reaches alias-calc, and install it under
+# that name (install.sh does both):
+#   cargo build --release --features libdecor --target-dir target/libdecor
+libdecor = ["dep:wayland-backend", "wayland-backend/client_system", "wayland-backend/dlopen"]
+
 
 [workspace]
 # The screen reader bridge, a library loaded only when one is running.

@@ -58,6 +58,10 @@ jobs:
       - run: cargo build --workspace --release --locked
       # The screen reader library as it's packaged: its own size-first profile.
       - run: cargo build --profile release-a11y --locked -p alias-calc-a11y
+      # The window-frame helper (feature libdecor): its own target dir, as
+      # install.sh builds it, so the feature never reaches alias-calc.
+      - run: cargo clippy --locked -p alias-calc --features libdecor --target-dir target/libdecor -- -D warnings
+      - run: cargo build --release --locked -p alias-calc --features libdecor --target-dir target/libdecor
       # aliasOS also runs on Apple Silicon: c_char is u8 there, so FFI
       # mistakes only show on aarch64. A type check needs no cross linker.
       - name: Type-check for aarch64
@@ -66,6 +70,7 @@ jobs:
         run: |
           rustup target add aarch64-unknown-linux-gnu
           cargo check --workspace --locked --target aarch64-unknown-linux-gnu
+          cargo check --locked -p alias-calc --features libdecor --target aarch64-unknown-linux-gnu --target-dir target/libdecor
       # The renderer's frame budget: only meaningful optimised, so it's
       # ignored in the debug test run.
       - name: Performance budgets
@@ -83,6 +88,7 @@ jobs:
             bash -n "a11y/tests/atspi/$script"
           done
           sh -n install.sh
+          bash -n tests/frame/run tests/frame/inside
       # A staged install and uninstall of the release build, as the
       # PKGBUILD does it, and the installed desktop entry checked.
       - name: Install and uninstall

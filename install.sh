@@ -1,18 +1,23 @@
 #!/bin/sh
 # Installs Alias Calc from this checkout: the release binary, the screen
-# reader library (loaded only while Orca runs), the desktop entry and the
-# icons.
+# reader library (loaded only while Orca runs), the window-frame helper
+# (run only where the compositor won't draw frames, as on GNOME), the
+# desktop entry and the icons.
 #
 #   ./install.sh               build, then install into ~/.local
 #   ./install.sh uninstall     remove what install put there
 #
 #   PREFIX=/usr DESTDIR=pkg ./install.sh       (packaging: aliasos-pkgs' PKGBUILD)
-#   BIN=path/to/alias-calc LIB=path/to/libalias_calc_a11y.so ./install.sh
-#                                              (install those, no build)
+#   BIN=path/to/alias-calc LIB=path/to/libalias_calc_a11y.so \
+#     FRAME=path/to/alias-calc-libdecor ./install.sh
+#                                              (install those, no build;
+#                                              FRAME is optional)
 #
 # PREFIX defaults to ~/.local; DESTDIR, if set, is put in front of every
 # path (for staging), and then no caches are refreshed. The library goes in
-# PREFIX/lib/alias-calc, one of the places src/a11y.rs looks for it.
+# PREFIX/lib/alias-calc, one of the places src/a11y.rs looks for it, and so
+# does the helper (src/handoff.rs). The helper needs libdecor at run time;
+# without it, it opens the same frameless window.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -20,6 +25,7 @@ prefix=${PREFIX:-$HOME/.local}
 destdir=${DESTDIR:-}
 app=com.aliasproject.calc
 library=libalias_calc_a11y.so
+helper=alias-calc-libdecor
 
 # The prefix goes into the desktop entry's Exec line, quoted, and must
 # start the app from any directory: refuse a relative one, and characters
@@ -74,7 +80,7 @@ put() {
 }
 
 uninstall() {
-    rm -f "$bindir/alias-calc" "$libdir/$library" "$appdir/$app.desktop" \
+    rm -f "$bindir/alias-calc" "$libdir/$library" "$libdir/$helper" "$appdir/$app.desktop" \
         "$icondir/scalable/apps/$app.svg" "$icondir/16x16/apps/$app.png" \
         "$icondir/24x24/apps/$app.png" \
         "$icondir/16x16/apps/$app.svg" "$icondir/24x24/apps/$app.svg"   # 0.1.0's
@@ -91,6 +97,7 @@ uninstall() {
 install_() {
     bin=${BIN:-}
     lib=${LIB:-}
+    frame=${FRAME:-}
     # Both or neither: a build would replace a LIB given on its own.
     if [ -n "$lib" ] && [ -z "$bin" ]; then
         say "install.sh: set BIN with LIB (or neither, to build both)" >&2
@@ -101,15 +108,22 @@ install_() {
             say "install.sh: cargo is needed to build (or set BIN and LIB to built files)" >&2
             exit 1
         }
-        say "Building the release binary and the screen reader library..."
+        say "Building the release binary, the screen reader library and the frame helper..."
         # The paths cargo reports for what it built, wherever its target
         # dir puts them. (Kept, then read: a failed build stops here.) The
         # library has its own size-first profile (release-a11y, Cargo.toml).
+        # The helper is alias-calc built with feature libdecor, in its own
+        # target dir so the feature never reaches alias-calc.
         built=$(cd "$here" && cargo build --release --locked -p alias-calc \
             --message-format=json-render-diagnostics &&
             cargo build --profile release-a11y --locked -p alias-calc-a11y \
                 --message-format=json-render-diagnostics)
-        bin=$(printf '%s\n' "$built" | sed -n 's/.*"executable":"\([^"]*alias-calc\)".*/\1/p' | tail -n 1)
+        helper_built=$(cd "$here" && cargo build --release --locked -p alias-calc \
+            --features libdecor --target-dir "${CARGO_TARGET_DIR:-$here/target}/libdecor" \
+            --message-format=json-render-diagnostics)
+        bin=$(printf '%s\n' "$built" | sed -n 's/.*"executable":"\([^"]*\/alias-calc\)".*/\1/p' | tail -n 1)
+        frame=$(printf '%s\n' "$helper_built" | sed -n 's/.*"executable":"\([^"]*\/alias-calc\)".*/\1/p' | tail -n 1)
+        [ -n "$frame" ] || { say "install.sh: cargo didn't report a built $helper" >&2; exit 1; }
         lib=$(printf '%s\n' "$built" | grep -o "\"[^\"]*/$library\"" | tr -d '"' | tail -n 1)
         [ -n "$bin" ] || { say "install.sh: cargo didn't report a built alias-calc" >&2; exit 1; }
     fi
@@ -118,6 +132,10 @@ install_() {
 
     put "$bin" "$bindir/alias-calc" 755
     put "$lib" "$libdir/$library" 755
+    if [ -n "$frame" ]; then
+        [ -x "$frame" ] || { say "install.sh: no helper at $frame" >&2; exit 1; }
+        put "$frame" "$libdir/$helper" 755
+    fi
 
     # The full path (quoted, for a PREFIX with spaces), so launchers find it
     # whether or not PREFIX/bin is on their PATH. Written beside the source
@@ -145,6 +163,7 @@ install_() {
     say "Installed Alias Calc in $destdir$prefix:"
     say "  $bindir/alias-calc"
     say "  $libdir/$library (screen readers)"
+    [ -z "$frame" ] || say "  $libdir/$helper (window frames where the compositor draws none)"
     say "  $appdir/$app.desktop (\"Calculator\" in the launcher)"
     say "  $icondir/scalable/apps/$app.svg, {16x16,24x24}/apps/$app.png"
 }
