@@ -1,0 +1,77 @@
+#!/bin/bash
+# Checks the screen reader library through real AT-SPI, with no screen
+# reader, no Wayland and nothing from the live desktop: a private session
+# bus (dbus-run-session), a private AT-SPI bus and registry, and a scratch
+# XDG_RUNTIME_DIR. host.py loads the library; driver.py presses its
+# buttons through libatspi and the host must see each press.
+#
+#   a11y/tests/atspi/run [LIBRARY]
+#
+# LIBRARY defaults to a fresh `cargo build -p alias-calc-a11y`. Needs
+# python3 with PyGObject and libatspi's typelib, dbus-daemon and
+# at-spi2-registryd. Exits 77 (skipped) when one is missing.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+
+if [[ ${1:-} != --inside ]]; then
+  registryd=
+  for path in /usr/lib/at-spi2-registryd /usr/libexec/at-spi2-registryd \
+    /usr/lib/at-spi2-core/at-spi2-registryd; do
+    [[ -x $path ]] && registryd=$path && break
+  done
+  conf=
+  for path in /usr/share/defaults/at-spi2/accessibility.conf; do
+    [[ -f $path ]] && conf=$path && break
+  done
+  if [[ -z $registryd || -z $conf ]] || ! command -v dbus-run-session >/dev/null ||
+    ! python3 -c 'import gi; gi.require_version("Atspi", "2.0")' 2>/dev/null; then
+    echo "skipped: needs dbus-run-session, at-spi2-registryd and python3-gi with Atspi" >&2
+    exit 77
+  fi
+  lib=${1:-}
+  if [[ -z $lib ]]; then
+    root=$(cd "$here/../../.." && pwd)
+    cargo build -q -p alias-calc-a11y --manifest-path "$root/Cargo.toml"
+    lib=$(cargo metadata -q --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" |
+      python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/libalias_calc_a11y.so
+  fi
+  lib=$(realpath "$lib")
+  exec dbus-run-session -- "$0" --inside "$lib" "$registryd" "$conf"
+fi
+
+lib=$2 registryd=$3 conf=$4
+scratch=$(mktemp -d)
+pids=()
+cleanup() {
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+export XDG_RUNTIME_DIR=$scratch/run
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+unset WAYLAND_DISPLAY DISPLAY
+
+# The AT-SPI bus and its registry.
+dbus-daemon --config-file="$conf" --nofork --print-address=3 3>"$scratch/address" &
+pids+=($!)
+for _ in $(seq 50); do [[ -s $scratch/address ]] && break; sleep 0.05; done
+AT_SPI_BUS_ADDRESS=$(head -1 "$scratch/address")
+export AT_SPI_BUS_ADDRESS
+"$registryd" --use-gnome-session=false 2>/dev/null &
+pids+=($!)
+python3 -I "$here/bus.py" &
+pids+=($!)
+sleep 0.3
+
+python3 -I "$here/host.py" "$lib" >"$scratch/host.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do grep -q ready "$scratch/host.log" && break; sleep 0.05; done
+
+python3 -I "$here/driver.py"
+
+# REQUEST_PRESS (2) for buttons 1, 2 and 3: Power, Copy and Paste.
+for button in 1 2 3; do
+  grep -qx "request 2 $button" "$scratch/host.log" ||
+    { echo "FAIL: the host saw no press of button $button" >&2; cat "$scratch/host.log" >&2; exit 1; }
+done
+echo "ok: the library passed on all three presses"

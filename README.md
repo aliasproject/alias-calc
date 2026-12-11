@@ -13,9 +13,9 @@ The keypad works with the mouse or the keyboard: `0-9 . + - * x / ^ %`, Enter or
 
 Tab and Shift+Tab move a focus ring through the keys, and the arrow keys move it around the grid; Space presses the focused key. Text follows the aliasOS text size (`aliasos-display-text-size`).
 
-With Orca running when it starts, the calculator works with the screen reader: each key is a named button, and the result is read out when it changes. Power (`^`), Copy and Paste are buttons too, though the keypad doesn't draw them, and an error result has the description "Error". Starting Orca later means reopening the calculator: watching for it would wake every calculator, screen reader or not.
+With Orca running when it starts, the calculator works with the screen reader: each key is a named button, and the result is read out when it changes. Power (`^`), Copy and Paste are buttons too, though the keypad doesn't draw them, and an error result has the description "Error". Copy works once the window has had keyboard focus, a key or a click: the compositor takes the clipboard only with an input event's serial. Starting Orca later means reopening the calculator: watching for it would wake every calculator, screen reader or not.
 
-`ALIAS_CALC_A11Y=1 alias-calc` loads the same accessibility tree with no screen reader running, for a test driver that works through AT-SPI. `ALIAS_CALC_A11Y=0` keeps it off even with Orca.
+`ALIAS_CALC_A11Y=1 alias-calc` loads the same accessibility tree with no screen reader running, for a test driver that works through AT-SPI. `ALIAS_CALC_A11Y=0` keeps it off even with Orca. `a11y/tests/atspi/run` checks the library through real AT-SPI on a private bus, with no screen reader or Wayland: it needs `dbus-run-session`, `at-spi2-registryd` and PyGObject with libatspi, and skips (exit 77) without them.
 
 Colors follow the live aliasOS theme (`~/.local/state/aliasos/current/theme/colors.toml`), falling back to Omarchy's, and change as soon as the theme does.
 
