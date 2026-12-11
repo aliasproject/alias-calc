@@ -61,6 +61,7 @@ use crate::input;
 use crate::render::{Canvas, Fonts};
 use crate::textsize;
 use crate::theme;
+use crate::tokens::{motion, size};
 use crate::trace;
 use crate::ui::{self, Palette, View};
 
@@ -70,16 +71,18 @@ pub const TITLE: &str = "Calculator";
 const APP_ID: &str = "com.aliasproject.calc";
 
 /// Logical size when the compositor leaves it to us (a floating window).
-const DEFAULT_SIZE: (u32, u32) = (320, 480);
+const DEFAULT_SIZE: (u32, u32) = (size::WINDOW_WIDTH as u32, size::WINDOW_HEIGHT as u32);
 /// 400 tall keeps every key at least 44 px (ui::MIN_KEY) at the smallest size.
-const MIN_SIZE: (u32, u32) = (260, 400);
+const MIN_SIZE: (u32, u32) = (
+    size::WINDOW_MIN_WIDTH as u32,
+    size::WINDOW_MIN_HEIGHT as u32,
+);
 
 /// Key repeat when the compositor doesn't say (it always does on Hyprland).
-const DEFAULT_REPEAT: (Duration, Duration) =
-    (Duration::from_millis(600), Duration::from_millis(40));
+const DEFAULT_REPEAT: (Duration, Duration) = (motion::REPEAT_DELAY, motion::REPEAT_INTERVAL);
 
 /// How long "Copied" shows after a copy.
-const NOTICE_TIME: Duration = Duration::from_millis(1200);
+const NOTICE_TIME: Duration = motion::NOTICE_TIME;
 
 /// The left mouse button (linux/input-event-codes.h BTN_LEFT).
 const BTN_LEFT: u32 = 0x110;

@@ -1,5 +1,5 @@
 /* Generated from design/tokens.json by design/build (design-gen 2.1.0) — don't edit. */
-/* The website reads the generated CSS. The app still holds these values as literals in src/ui.rs and src/window.rs, which must match this file; generating src/tokens.rs and wiring the app to it is still to do. */
+/* The website reads the generated CSS. The app reads the same values from src/tokens.rs. */
 
 :root {
   /* Colours: aliasOS default (built-in, dark). */

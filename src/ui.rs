@@ -5,6 +5,7 @@
 
 use crate::engine::{Key, Op};
 use crate::render::{Canvas, Color, Face, Fonts};
+use crate::tokens::{self, aliasos, radius, spacing, type_scale};
 
 /// The keypad, row by row, as its keys are labelled.
 pub const KEYS: [[&str; 4]; 5] = [
@@ -120,8 +121,22 @@ impl Palette {
     pub fn new(background: Color, foreground: Color, accent: Color) -> Self {
         // 0.18 is where a color contrasts equally with black and white.
         let dark = background.luminance() < 0.18;
-        let key = background.mix(foreground, if dark { 0.08 } else { 0.06 });
-        let key_pressed = background.mix(foreground, if dark { 0.18 } else { 0.14 });
+        let key = background.mix(
+            foreground,
+            if dark {
+                tokens::scale::KEY_MIX_DARK
+            } else {
+                tokens::scale::KEY_MIX_LIGHT
+            },
+        );
+        let key_pressed = background.mix(
+            foreground,
+            if dark {
+                tokens::scale::KEY_HELD_MIX_DARK
+            } else {
+                tokens::scale::KEY_HELD_MIX_LIGHT
+            },
+        );
         // Whichever of background and foreground reads better on the accent,
         // made readable on it.
         let on_accent = readable(
@@ -142,14 +157,14 @@ impl Palette {
         } else {
             BLACK
         };
-        let accent_pressed = accent.mix(away, 0.25);
+        let accent_pressed = accent.mix(away, tokens::scale::ACCENT_HELD_MIX);
         // Every text colour is checked against every fill it's drawn on, and
         // moved towards white or black until it passes, so a theme nobody
         // tried still meets AA. Most themes need no change. 65% of the way to
         // the foreground clears 4.5:1 on the background for every aliasOS
         // theme as it is.
         let muted = readable(
-            background.mix(foreground, 0.65),
+            background.mix(foreground, tokens::scale::MUTED_MIX),
             &[background],
             TEXT_CONTRAST,
         );
@@ -270,9 +285,9 @@ impl Default for Palette {
     /// aliasOS theme (themes/aliasos/colors.toml in the aliasOS repo).
     fn default() -> Self {
         Palette::new(
-            Color::rgb(0x13, 0x1a, 0x1f),
-            Color::rgb(0xd8, 0xdd, 0xe0),
-            Color::rgb(0x7f, 0x96, 0xa1),
+            Color::hex(aliasos::BACKGROUND),
+            Color::hex(aliasos::FOREGROUND),
+            Color::hex(aliasos::ACCENT),
         )
     }
 }
@@ -300,26 +315,26 @@ pub struct View<'a> {
     pub text_scale: f32,
 }
 
-// Logical sizes.
-const PADDING: f32 = 12.0;
-const GAP: f32 = 6.0;
-const RADIUS: f32 = 4.0;
-const EXPRESSION_SIZE: f32 = 18.0;
-const DISPLAY_SIZE: f32 = 60.0;
-const KEY_SIZE: f32 = 24.0;
-const EXPRESSION_MIN_SIZE: f32 = 13.0;
-const DISPLAY_MIN_SIZE: f32 = 16.0;
+// Logical sizes, from design/tokens.json.
+const PADDING: f32 = spacing::WINDOW_PADDING;
+const GAP: f32 = spacing::KEY_GAP;
+const RADIUS: f32 = radius::KEY_RADIUS;
+const EXPRESSION_SIZE: f32 = type_scale::app::EXPRESSION;
+const DISPLAY_SIZE: f32 = type_scale::app::RESULT;
+const KEY_SIZE: f32 = type_scale::app::KEY_LABEL;
+const EXPRESSION_MIN_SIZE: f32 = type_scale::app::EXPRESSION_MIN;
+const DISPLAY_MIN_SIZE: f32 = type_scale::app::RESULT_MIN;
 /// The smallest a key may be in either direction: the house rule is 44 px
 /// (WCAG 2.5.8 asks 24). MIN_SIZE in src/window.rs is chosen to keep it, and
 /// larger text never takes keypad height below it.
-const MIN_KEY: f32 = 44.0;
+const MIN_KEY: f32 = tokens::size::KEY_MIN;
 
 /// Focus ring: its width and its gap from the key, inside the 6 px between
 /// keys.
-const FOCUS_WIDTH: f32 = 2.0;
-const FOCUS_OFFSET: f32 = 2.0;
+const FOCUS_WIDTH: f32 = tokens::size::FOCUS_WIDTH;
+const FOCUS_OFFSET: f32 = spacing::FOCUS_OFFSET;
 /// The share of the height above the keypad.
-const DISPLAY_SHARE: f32 = 0.3;
+const DISPLAY_SHARE: f32 = tokens::scale::DISPLAY_SHARE;
 
 /// Where things go for a given logical size.
 struct Layout {
@@ -497,10 +512,10 @@ pub fn draw(
 
             // JetBrains Mono draws × ÷ − + small next to its digits.
             let size = match role(label) {
-                Role::Operator | Role::Equals => t(KEY_SIZE) * 1.3,
+                Role::Operator | Role::Equals => t(KEY_SIZE) * tokens::scale::OPERATOR_SCALE,
                 _ => t(KEY_SIZE),
             }
-            .min(ph * 0.5);
+            .min(ph * tokens::scale::LABEL_CAP);
             let tw = fonts.width(Face::Regular, size, label);
             let th = fonts.digit_height(Face::Regular, size);
             let tx = px + (pw - tw) / 2.0;
@@ -954,7 +969,11 @@ mod tests {
             // keys, which are lighter than the background.
             assert_eq!(p.foreground, hex(fg), "{name}");
             assert_eq!(p.notice, hex(accent), "{name}");
-            assert_eq!(p.muted, hex(bg).mix(hex(fg), 0.65), "{name}");
+            assert_eq!(
+                p.muted,
+                hex(bg).mix(hex(fg), tokens::scale::MUTED_MIX),
+                "{name}"
+            );
             // Under the dark = label these themes have, a held = lightens.
             assert!(
                 p.accent_pressed.luminance() > p.accent.luminance(),
