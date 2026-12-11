@@ -1,0 +1,25 @@
+#!/bin/bash
+# The library check, run by `run` inside `isolate`: host.py loads the
+# library, driver.py presses its buttons, and the host must see each press.
+#
+#   isolate a11y/tests/atspi/library LIBRARY
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+log=$XDG_RUNTIME_DIR/host.log
+
+python3 -I "$here/host.py" "$1" >"$log" 2>&1 &
+host=$!
+trap 'kill $host 2>/dev/null || true' EXIT
+for _ in $(seq 200); do grep -q ready "$log" && break; sleep 0.05; done
+grep -q ready "$log" || { echo "FAIL: the host didn't start" >&2; cat "$log" >&2; exit 1; }
+
+python3 -I "$here/driver.py"
+
+# REQUEST_PRESS (2) for buttons 1, 2 and 3: Power, Copy and Paste.
+# Presses arrive on AccessKit's thread: give them up to 5 s.
+for button in 1 2 3; do
+  for _ in $(seq 100); do grep -qx "request 2 $button" "$log" && break; sleep 0.05; done
+  grep -qx "request 2 $button" "$log" ||
+    { echo "FAIL: the host saw no press of button $button" >&2; cat "$log" >&2; exit 1; }
+done
+echo "ok: the library passed on all three presses"
