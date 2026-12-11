@@ -406,8 +406,9 @@ struct App {
     a11y_checked: bool,
     /// Whether the window has keyboard focus, for the screen reader.
     keyboard_focused: bool,
-    /// The last keyboard or pointer event's serial: a copy through the
-    /// screen reader has none of its own to set the selection with.
+    /// The last serial from a keyboard enter, key, pointer enter or click: a
+    /// copy through the screen reader has none of its own to set the
+    /// selection with.
     input_serial: Option<u32>,
     /// When "Copied" stops showing, while it shows.
     notice_until: Option<Instant>,
@@ -1073,9 +1074,10 @@ impl KeyboardHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        self.input_serial = Some(serial);
         if self.key_down.is_some_and(|(raw, _)| raw == event.raw_code) {
             self.key_down = None;
             self.dirty = true;
@@ -1143,6 +1145,7 @@ impl PointerHandler for App {
             self.mouse_at = event.position;
             match event.kind {
                 PointerEventKind::Enter { serial } => {
+                    self.input_serial = Some(serial);
                     if let Some(cursor) = &self.cursor {
                         cursor.set_shape(serial, Shape::Default);
                     }
@@ -1176,8 +1179,11 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Release {
-                    button: BTN_LEFT, ..
+                    button: BTN_LEFT,
+                    serial,
+                    ..
                 } => {
+                    self.input_serial = Some(serial);
                     // A click counts only if it ends on the button it began on.
                     if let Some(cell) = self.mouse_down.take()
                         && self.button_under_pointer() == Some(cell)

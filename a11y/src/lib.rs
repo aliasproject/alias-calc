@@ -306,8 +306,9 @@ unsafe fn tree(state: &State) -> TreeUpdate {
         // SAFETY: the caller's promise.
         node.set_label(unsafe { button.name.get() });
         node.add_action(Action::Click);
-        node.add_action(Action::Focus);
+        // Only a drawn button can take keyboard focus.
         if button.width > 0.0 && button.height > 0.0 {
+            node.add_action(Action::Focus);
             node.set_bounds(rect(button.x, button.y, button.width, button.height));
         }
         children.push(button_node(index));
@@ -401,8 +402,12 @@ mod tests {
         for (i, (id, node)) in buttons.iter().enumerate() {
             assert_eq!(button_of(*id), Some(i as u32));
             assert!(node.supports_action(Action::Click));
-            assert!(node.supports_action(Action::Focus));
         }
+        assert!(buttons[2].1.supports_action(Action::Focus));
+        assert!(
+            !buttons[3].1.supports_action(Action::Focus),
+            "not drawn, so not focusable"
+        );
         assert_eq!(buttons[2].1.label(), Some("Divide"));
         assert!(buttons[2].1.bounds().is_some());
         assert_eq!(buttons[3].1.label(), Some("Copy"));
