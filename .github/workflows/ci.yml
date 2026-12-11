@@ -74,9 +74,12 @@ jobs:
         env:
           ALIAS_CALC_FRAME_BUDGET_US: "3000"
         run: cargo test --release --locked -- --ignored budget_ --test-threads=1 --nocapture
+      # Every crate built in has a licence notice for release tarballs.
+      - run: packaging/tools/third-party-licenses x86_64-unknown-linux-gnu > /dev/null
       - name: Scripts parse
         run: |
           python3 -m py_compile bench/calcbench.py
+          python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' packaging/tools/third-party-licenses
           bash -n bench/run
           sh -n install.sh
       # A staged install and uninstall of the release build, as the
@@ -97,6 +100,7 @@ jobs:
           tarball=$(mktemp -d)
           cp -r install.sh packaging target/release/alias-calc \
             target/release-a11y/libalias_calc_a11y.so "$tarball/"
+          rm -r "$tarball/packaging/icons/src"
           (cd "$tarball" && PATH=/usr/bin:/bin PREFIX=/usr DESTDIR="$stage" ./install.sh)
           test "$(find "$stage" -type f | wc -l)" -eq 6
           cmp "$stage/usr/bin/alias-calc" target/release/alias-calc

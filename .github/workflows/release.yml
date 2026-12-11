@@ -5,7 +5,9 @@
 # draft on GitHub; the AUR package is separate and by hand.
 #
 # Built in ubuntu:24.04, so the binary needs glibc 2.39 or newer, and
-# libxkbcommon at run time (as from a source build).
+# libxkbcommon at run time (as from a source build). Each tarball carries
+# THIRD-PARTY-LICENSES, the notices of every crate built into it
+# (packaging/tools/third-party-licenses).
 name: Release
 
 on:
@@ -40,12 +42,23 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
             git ca-certificates curl build-essential pkg-config \
-            libxkbcommon-dev desktop-file-utils file >/dev/null
+            libxkbcommon-dev desktop-file-utils file python3 >/dev/null
+      # Full history, to check the tag is on main.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       # No cache: a release builds from scratch.
+      # Releases are cut from main. (The tag's signature isn't verified here:
+      # check it with git tag -v before publishing the draft.)
+      - name: The tag is on main
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "$GITHUB_REF_NAME ($GITHUB_SHA) isn't on main" >&2
+            exit 1
+          }
       - name: The tag matches Cargo.toml's version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
@@ -67,6 +80,8 @@ jobs:
           cp -r packaging "$dir/"
           rm -r "$dir/packaging/icons/src"   # the icons' drawing sources
           cp fonts/OFL.txt "$dir/fonts/"
+          packaging/tools/third-party-licenses "$(rustc -vV | sed -n 's/^host: //p')" \
+            > "$dir/THIRD-PARTY-LICENSES"
           test "$(file -b "$dir/alias-calc" | grep -c "${{ matrix.arch == 'x86_64' && 'x86-64' || 'aarch64' }}")" = 1 \
             || { file "$dir/alias-calc"; exit 1; }
           tar -C dist --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
@@ -106,15 +121,22 @@ jobs:
           path: dist
           merge-multiple: true
       # A draft: publish it on GitHub after checking it. Re-running on the
-      # same tag replaces the files on the existing draft or release.
+      # same tag replaces the files on its draft, but never on a published
+      # release: files people may have downloaded don't change.
       - name: Attach the tarballs to a draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           ls -l dist
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          # Drafts too (gh release view may not find a draft by its tag).
+          draft=$(gh api "repos/$GH_REPO/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .draft")
+          if [ "$draft" = true ]; then
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          elif [ -n "$draft" ]; then
+            echo "$GITHUB_REF_NAME is already published; its files stay as they are" >&2
+            exit 1
           else
             gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
               --title "Alias Calc ${GITHUB_REF_NAME#v}" \

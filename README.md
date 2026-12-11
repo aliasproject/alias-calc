@@ -47,7 +47,7 @@ Screen reader support is a separate library, `target/release/libalias_calc_a11y.
 ./install.sh uninstall
 ```
 
-A release tarball (`alias-calc-VERSION-ARCH-linux.tar.gz`, x86_64 or aarch64, from the release workflow) holds the built binary and library beside `install.sh`, which then installs those without building: unpack it and run `./install.sh`. It needs glibc 2.39 or newer and libxkbcommon.
+A release tarball (`alias-calc-VERSION-ARCH-linux.tar.gz`, x86_64 or aarch64, from the release workflow) holds the built binary and library beside `install.sh`, which then installs those without building: unpack it and run `./install.sh`. It needs glibc 2.39 or newer and libxkbcommon. `THIRD-PARTY-LICENSES` in it holds the licence notices of every crate built into the binary and the library, written by `packaging/tools/third-party-licenses`.
 
 It installs `bin/alias-calc`, the screen reader library in `lib/alias-calc/`, the desktop entry (`packaging/com.aliasproject.calc.desktop`, "Calculator" in the launcher) and the icons (`packaging/icons`). aliasOS packages it from the `alias-calc` PKGBUILD in aliasos-pkgs, which builds both first and then runs `PREFIX=/usr DESTDIR="$pkgdir" BIN=target/release/alias-calc LIB=target/release-a11y/libalias_calc_a11y.so ./install.sh`: with `BIN` and `LIB` set, nothing is built.
 
@@ -96,4 +96,4 @@ Its design values come from `site/tokens.css`, which `design/build` generates fr
 
 ## Licence
 
-MIT (`LICENSE`). The JetBrains Mono subsets compiled into the binary, and the full fonts the website serves (`site/fonts/`), are under the SIL Open Font License 1.1 (`fonts/OFL.txt`, `site/fonts/OFL.txt`).
+MIT (`LICENSE`). The JetBrains Mono subsets compiled into the binary, and the full fonts the website serves (`site/fonts/`), are under the SIL Open Font License 1.1 (`fonts/OFL.txt`, `site/fonts/OFL.txt`). A release tarball also carries `THIRD-PARTY-LICENSES`, the notices of the crates built into it.
