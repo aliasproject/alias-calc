@@ -19,10 +19,10 @@ pub mod aliasos {
     pub const MUTED: u32 = 0x93999C;
 
     /// Derived: muted made readable on key and key-held. The C, ±, % and ⌫ labels; on the website comments in code blocks.
-    pub const FUNCTION: u32 = 0xA3A8AB;
+    pub const FUNCTION: u32 = 0xA2A7AA;
 
     /// Derived: accent made readable on key and key-held. The ÷ × − + labels; on the website the $ prompt in code blocks.
-    pub const OPERATOR: u32 = 0x99ABB4;
+    pub const OPERATOR: u32 = 0x96A9B2;
 
     /// Derived: background 8% towards foreground (6% on a light theme). Key fills; on the website cards, code blocks and the secondary button's fill, and 1 px dividers.
     pub const KEY: u32 = 0x232A2E;

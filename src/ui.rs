@@ -245,8 +245,12 @@ impl KeyLabels {
     }
 }
 
+/// How finely `readable` moves a colour: 2% steps, as Alias Remote does, so
+/// both apps pick the same shades for the same theme.
+const STEPS: u32 = 50;
+
 /// `ink`, or the nearest colour towards white or black that has at least
-/// `min` contrast with every one of `grounds`. It moves in 5% steps and stops
+/// `min` contrast with every one of `grounds`. It moves in 2% steps and stops
 /// at the first step where either direction passes, taking the direction
 /// with more contrast there. If neither gets there it returns the better of white
 /// and black; for 4.5:1 that can't happen with the grounds used here (white
@@ -262,8 +266,8 @@ fn readable(ink: Color, grounds: &[Color], min: f32) -> Color {
     if worst(ink) >= min {
         return ink;
     }
-    for step in 1..=20 {
-        let t = step as f32 / 20.0;
+    for step in 1..=STEPS {
+        let t = step as f32 / STEPS as f32;
         let candidates = [ink.mix(WHITE, t), ink.mix(BLACK, t)];
         let best = candidates
             .into_iter()
@@ -986,6 +990,32 @@ mod tests {
             Palette::default(),
             Palette::new(hex("#131a1f"), hex("#d8dde0"), hex("#7f96a1"))
         );
+    }
+
+    /// design/tokens.json lists the built-in palette's derived colours too
+    /// (for the website and the contrast check). They must be what
+    /// `Palette::new` derives, so a change to the mixes or to `readable()`
+    /// that moves one fails here until the tokens are regenerated.
+    #[test]
+    fn built_in_palette_is_the_tokens() {
+        let p = Palette::default();
+        for (name, derived, token) in [
+            ("background", p.background, aliasos::BACKGROUND),
+            ("foreground", p.foreground, aliasos::FOREGROUND),
+            ("accent", p.accent, aliasos::ACCENT),
+            ("muted", p.muted, aliasos::MUTED),
+            ("function", p.function, aliasos::FUNCTION),
+            ("operator", p.operator, aliasos::OPERATOR),
+            ("key", p.key, aliasos::KEY),
+            ("key-held", p.key_pressed, aliasos::KEY_HELD),
+            ("on-accent", p.on_accent, aliasos::ON_ACCENT),
+            ("accent-held", p.accent_pressed, aliasos::ACCENT_HELD),
+            ("notice", p.notice, aliasos::NOTICE),
+            // The focus ring is drawn in the foreground.
+            ("focus", p.focus, aliasos::FOREGROUND),
+        ] {
+            assert_eq!(derived, Color::hex(token), "{name}");
+        }
     }
 
     #[test]
