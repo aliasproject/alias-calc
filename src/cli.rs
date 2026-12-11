@@ -28,7 +28,8 @@ Usage: alias-calc
 Exit status: 0 ok or incomplete, 1 when the calculation has no answer
 (the display shows Error), 2 for a bad argument or an unknown key.
 
-Set ALIAS_CALC_TRACE=1 to print the window's startup timings.";
+Set ALIAS_CALC_TRACE=1 to print the window's startup timings, and
+ALIAS_CALC_A11Y=1 to load the accessibility tree without a screen reader.";
 
 #[derive(Debug, PartialEq)]
 enum Input {
