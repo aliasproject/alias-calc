@@ -5,6 +5,14 @@
 # XDG_RUNTIME_DIR. host.py loads the library; driver.py presses its
 # buttons through libatspi and the host must see each press.
 #
+# dbus-run-session alone doesn't keep AT-SPI off the desktop: anything that
+# starts at-spi-bus-launcher with the real XDG_RUNTIME_DIR replaces the
+# live /run/user/$UID/at-spi/bus_0 and breaks Orca (ALI-2095). So the
+# scratch XDG_RUNTIME_DIR is set before the private bus starts, so anything
+# it activates gets it too; with bubblewrap, the real /run/user/$UID is
+# hidden behind an empty tmpfs; and the live socket must be the same file
+# afterwards, or the run fails.
+#
 #   a11y/tests/atspi/run [LIBRARY]
 #
 # LIBRARY defaults to a fresh `cargo build -p alias-calc-a11y`. Needs
@@ -36,10 +44,34 @@ if [[ ${1:-} != --inside ]]; then
       python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/libalias_calc_a11y.so
   fi
   lib=$(realpath "$lib")
-  exec dbus-run-session -- "$0" --inside "$lib" "$registryd" "$conf"
+
+  live=/run/user/$(id -u)/at-spi/bus_0
+  live_id() { stat -c '%d:%i:%Y' "$live" 2>/dev/null || echo absent; }
+  before=$(live_id)
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  export XDG_RUNTIME_DIR=$scratch/run
+  mkdir -m 700 "$XDG_RUNTIME_DIR"
+  unset WAYLAND_DISPLAY DISPLAY AT_SPI_BUS_ADDRESS DBUS_SESSION_BUS_ADDRESS
+  wrap=()
+  if command -v bwrap >/dev/null &&
+    bwrap --dev-bind / / --tmpfs "/run/user/$(id -u)" true 2>/dev/null; then
+    wrap=(bwrap --dev-bind / / --tmpfs "/run/user/$(id -u)" --die-with-parent --)
+  fi
+  status=0
+  "${wrap[@]}" dbus-run-session -- "$0" --inside "$lib" "$registryd" "$conf" || status=$?
+  after=$(live_id)
+  if [[ $after != "$before" ]]; then
+    echo "FAIL: the live $live changed ($before -> $after): restart at-spi-bus-launcher" >&2
+    exit 1
+  fi
+  exit "$status"
 fi
 
 lib=$2 registryd=$3 conf=$4
+case $XDG_RUNTIME_DIR in
+  /run/user/*) echo "FAIL: XDG_RUNTIME_DIR is the real one ($XDG_RUNTIME_DIR)" >&2; exit 1 ;;
+esac
 scratch=$(mktemp -d)
 pids=()
 cleanup() {
@@ -47,9 +79,6 @@ cleanup() {
   rm -rf "$scratch"
 }
 trap cleanup EXIT
-export XDG_RUNTIME_DIR=$scratch/run
-mkdir -m 700 "$XDG_RUNTIME_DIR"
-unset WAYLAND_DISPLAY DISPLAY
 
 # The AT-SPI bus and its registry.
 dbus-daemon --config-file="$conf" --nofork --print-address=3 3>"$scratch/address" &
