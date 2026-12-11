@@ -3,7 +3,8 @@
 Owns org.a11y.Bus: GetAddress answers $AT_SPI_BUS_ADDRESS, and
 org.a11y.Status says accessibility is on, which AccessKit waits for. The
 real launcher starts its own bus through systemd, which a private session
-doesn't have.
+doesn't have. Once it owns the name it creates the file named by
+$ISOLATE_BUS_READY, if set.
 """
 
 import os
@@ -36,5 +37,11 @@ def acquired(conn, name):
         conn.register_object("/org/a11y/bus", iface, call, get, None)
 
 
-Gio.bus_own_name(Gio.BusType.SESSION, "org.a11y.Bus", 0, acquired, None, None)
+def owned(conn, name):
+    ready = os.environ.get("ISOLATE_BUS_READY")
+    if ready:
+        open(ready, "w").close()
+
+
+Gio.bus_own_name(Gio.BusType.SESSION, "org.a11y.Bus", 0, acquired, owned, None)
 GLib.MainLoop().run()
