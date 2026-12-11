@@ -11,8 +11,8 @@ const DEFAULT_PX: f32 = 12.0;
 
 /// The smallest and largest factors followed. aliasOS's own range (9–20 px)
 /// is 0.75–1.67; 2.0 leaves room for a hand-edited file.
-const MIN_SCALE: f32 = 0.75;
-const MAX_SCALE: f32 = 2.0;
+const MIN_SCALE: f32 = crate::tokens::scale::TEXT_SCALE_MIN;
+const MAX_SCALE: f32 = crate::tokens::scale::TEXT_SCALE_MAX;
 
 /// The folder holding `shell.toml`, which the theme watch also watches.
 pub fn dir() -> Option<PathBuf> {

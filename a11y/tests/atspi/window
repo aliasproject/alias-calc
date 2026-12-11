@@ -1,0 +1,35 @@
+#!/bin/bash
+# Checks the real window through AT-SPI, as a screen reader or agent uses
+# it, in a private session (`isolate`) with a headless weston: the release
+# build runs with ALIAS_CALC_A11Y=1, window.py dumps its accessibility tree
+# and presses keys by name, and reads the result back.
+#
+#   a11y/tests/atspi/window [BINARY] [--tree FILE]
+#
+# BINARY defaults to a fresh `cargo build --workspace --release`, which also
+# puts the screen reader library beside it. --tree writes the tree as JSON.
+# Exits 77 (skipped) without weston or what `isolate` needs.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+
+bin= tree=
+while (($#)); do
+  case $1 in
+    --tree) tree=$(realpath -m "${2:?--tree needs a file}"); shift 2 ;;
+    *) bin=$1; shift ;;
+  esac
+done
+if ! command -v weston >/dev/null; then
+  echo "skipped: needs weston (headless)" >&2
+  exit 77
+fi
+if [[ -z $bin ]]; then
+  root=$(cd "$here/../../.." && pwd)
+  cargo build -q --workspace --release --manifest-path "$root/Cargo.toml"
+  bin=$(cargo metadata -q --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/alias-calc
+fi
+bin=$(realpath "$bin")
+[[ -f $(dirname "$bin")/libalias_calc_a11y.so ]] ||
+  { echo "no libalias_calc_a11y.so beside $bin: build with --workspace" >&2; exit 2; }
+exec "$here/isolate" "$here/window-session" "$bin" "$tree"

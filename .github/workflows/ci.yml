@@ -4,7 +4,8 @@
 # runs in an Ubuntu container where it is root and can apt-install what it
 # needs.
 #
-# No test opens a window.
+# The check job opens no window; the atspi job runs the app on a headless
+# weston, never a desktop.
 name: CI
 
 on:
@@ -78,9 +79,12 @@ jobs:
       - run: packaging/tools/third-party-licenses x86_64-unknown-linux-gnu > /dev/null
       - name: Scripts parse
         run: |
-          python3 -m py_compile bench/calcbench.py
+          python3 -m py_compile bench/calcbench.py a11y/tests/atspi/*.py
           python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' packaging/tools/third-party-licenses
           bash -n bench/run
+          for script in isolate library run window window-session; do
+            bash -n "a11y/tests/atspi/$script"
+          done
           sh -n install.sh
       # A staged install and uninstall of the release build, as the
       # PKGBUILD does it, and the installed desktop entry checked.
@@ -108,3 +112,38 @@ jobs:
           test "$(find "$stage" -type f | wc -l)" -eq 0
           rm -rf "$tarball"
           rm -rf "$stage"
+
+  # The calculator as a screen reader or agent uses it: the release build on
+  # a headless weston, driven through AT-SPI by role and name, in a private
+  # session (a11y/tests/atspi/isolate). A skip (exit 77) fails here too.
+  atspi:
+    name: accessibility through AT-SPI
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    timeout-minutes: 30
+    steps:
+      - name: Install build and test dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            git ca-certificates curl build-essential pkg-config \
+            libxkbcommon-dev python3 weston dbus dbus-bin at-spi2-core \
+            python3-gi gir1.2-atspi-2.0 >/dev/null
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # --workspace puts the screen reader library beside the binary.
+      - run: cargo build --workspace --release --locked
+      - name: The screen reader library through AT-SPI
+        run: a11y/tests/atspi/run target/release/libalias_calc_a11y.so
+      - name: The window through AT-SPI
+        run: a11y/tests/atspi/window target/release/alias-calc --tree atspi-tree.json
+      - name: Keep the accessibility tree
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: atspi-tree
+          path: atspi-tree.json
+          if-no-files-found: warn
