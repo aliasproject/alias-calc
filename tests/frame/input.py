@@ -343,8 +343,11 @@ def keys(trace, orca_log):
             break
     else:
         fail("Tab never reached the window")
-    if not seen[0].endswith("keyboard focus: key 0,0"):
-        fail(f"the first Tab didn't show focus on the first key: {seen[0]}")
+    # A Tab sent again while the first was still on its way moves on.
+    time.sleep(0.3)
+    seen = [l for l in trace.lines()[trace.read:] if "keyboard focus:" in l]
+    if len(seen) != 1 or not seen[0].endswith("keyboard focus: key 0,0"):
+        fail(f"the Tabs didn't leave focus showing on the first key: {seen}")
     trace.settle()
     print("keys: Tab shows focus on the first key")
     said = Spoken(orca_log)
