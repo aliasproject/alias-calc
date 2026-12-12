@@ -1,6 +1,7 @@
 #!/bin/bash
 # Inside the container (tests/frame/run): one compositor, headless, then the
 # title bar checks, and with `bench` the timings. $1: weston | mutter | sway
+# On mutter, also a real mouse, keyboard and Orca (input.py).
 # Exits 1 on the first miss.
 set -u
 comp=$1 bench=${2:-}
@@ -49,6 +50,28 @@ kill $app 2>/dev/null; wait $app 2>/dev/null
 # as a desktop has it before any app.
 /usr/lib/at-spi-bus-launcher --launch-immediately >/dev/null 2>&1 &
 sleep 1
+
+# On GNOME's compositor, a real mouse and keyboard through its remote
+# desktop interface (tests/frame/input.py), then the keyboard again with
+# Orca running, before anything else turns accessibility on: the app must
+# find Orca by itself.
+if [ $comp = mutter ]; then
+  ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/mouse.log 2>&1 & app=$!
+  python3 -I /w/input.py mouse /tmp/mouse.log || { kill $app; fail "the mouse"; }
+  for _ in $(seq 30); do kill -0 $app 2>/dev/null || break; sleep 0.1; done
+  kill -0 $app 2>/dev/null && { kill $app; fail "a click on Close didn't end the app"; }
+  wait $app 2>/dev/null
+  echo "a click on Close ended the app"
+  ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/minimise.log 2>&1 & app=$!
+  python3 -I /w/input.py minimise /tmp/minimise.log || { kill $app; fail "Minimise"; }
+  kill $app 2>/dev/null; wait $app 2>/dev/null
+  orca --debug-file /tmp/orca.log >/dev/null 2>&1 & orca=$!
+  sleep 3
+  ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/keys.log 2>&1 & app=$!
+  python3 -I /w/input.py keys /tmp/keys.log /tmp/orca.log || { kill $app $orca; fail "the keyboard"; }
+  kill $app $orca 2>/dev/null; wait $app $orca 2>/dev/null
+fi
+
 python3 -I /w/atspi.py --enable
 ALIAS_CALC_A11Y=1 ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/a11y.log 2>&1 & app=$!
 python3 -I /w/atspi.py $want || { kill $app; fail "AT-SPI"; }
