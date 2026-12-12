@@ -155,7 +155,7 @@
 <section id="install" class="wrap" aria-labelledby="install-title">
 <div class="section-head">
 <p class="eyebrow">Install</p>
-<h2 id="install-title">Build it, or take the package.</h2>
+<h2 id="install-title">Build it, or take a package.</h2>
 </div>
 <div class="install">
 <div>
@@ -179,15 +179,14 @@
 <div class="code" data-copy-what="the aliasOS install command"><pre><code><span class="prompt">$ </span>sudo pacman -S alias-calc</code></pre></div>
 </div>
 <div class="package">
-<p class="small">On Arch Linux and its derivatives, it's in the AUR:</p>
+<p class="small">On Arch Linux and its derivatives, it's in the AUR. With an AUR helper such as yay:</p>
 <div class="code" data-copy-what="the AUR install command"><pre><code><span class="prompt">$ </span>yay -S alias-calc</code></pre></div>
 </div>
 <div class="package">
-<p class="small">Elsewhere, download the build for your machine (x86_64 or aarch64) from the <a href="https://github.com/aliasproject/alias-calc/releases/latest">latest release</a>, unpack it and run <code>./install.sh</code> inside. It installs into <code>~/.local</code>, as from source.</p>
+<p class="small">Elsewhere, download the build for your machine (x86_64 or aarch64) from the <a href="https://github.com/aliasproject/alias-calc/releases/latest">latest release</a>, unpack it and run <code>./install.sh</code> inside. It installs into <code>~/.local</code>, as from source, and needs glibc 2.39 or newer.</p>
 </div>
-<p class="small">The downloads need glibc 2.39 or newer.</p>
 <h3>Where it runs</h3>
-<p class="small">It's used daily on aliasOS (Hyprland). It's checked in test containers on GNOME's mutter, where it draws its own title bar, and on KDE Plasma's KWin, Sway, COSMIC and weston.</p>
+<p class="small">It's made for aliasOS and benchmarked on Hyprland. It's checked in test containers on GNOME's mutter, where it draws its own title bar, and on KDE Plasma's KWin, Sway, COSMIC and weston. It opens on each, and keys, copy and paste are checked on Sway and COSMIC.</p>
 </div>
 </div>
 </section>
