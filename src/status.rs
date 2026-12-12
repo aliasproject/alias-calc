@@ -1,7 +1,9 @@
 //! Whether accessibility is on, from the session bus: org.a11y.Status's
 //! IsEnabled (which Orca sets as it starts, and toolkits build their
 //! accessibility trees on) or ScreenReaderEnabled (which GNOME's settings
-//! set). Any screen reader that uses AT-SPI turns one of them on.
+//! set, before at-spi2-core 2.62 dropped it: there the Get answers with an
+//! error, sometimes before IsEnabled's answer). Any screen reader that
+//! uses AT-SPI turns one of them on.
 //!
 //! A minimal D-Bus client in the binary (ALI-2345 measured it against
 //! busctl, sd-bus and the old /proc scan: bench/screen-reader/): one
@@ -34,9 +36,10 @@ interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.a11y.Bus'";
 /// A connection watching org.a11y.Status.
 pub struct Status {
     bus: Bus,
-    /// The Gets in flight: the serial of the second, and whether a reply
-    /// so far said "on".
-    pending: Option<(u32, bool)>,
+    /// The Gets in flight: the serial of the second, which of the two
+    /// have answered (bit 0 the first, bit 1 the second: a bus may answer
+    /// them in either order), and whether an answer so far said "on".
+    pending: Option<(u32, u8, bool)>,
     /// A change signal came while Gets were in flight: their answers may
     /// be from before it, so ask again once they're in.
     again: bool,
@@ -131,7 +134,7 @@ impl Status {
             }
             return Ok(None);
         }
-        let Some((last, on)) = self.pending else {
+        let Some((last, seen, on)) = self.pending else {
             return Ok(None);
         };
         match msg.reply_serial {
@@ -139,7 +142,10 @@ impl Status {
                 let on = on
                     || (msg.kind == RETURN
                         && crate::dbus::variant(&msg.body) == Some(Value::Bool(true)));
-                if s == last {
+                // at-spi2-core 2.62 has no ScreenReaderEnabled: its error
+                // for the second Get can come before the first's answer.
+                let seen = seen | if s == last { 2 } else { 1 };
+                if seen == 3 {
                     self.pending = None;
                     if self.again {
                         // These answers may be from before the change: an
@@ -150,7 +156,7 @@ impl Status {
                     }
                     return Ok(Some(on));
                 }
-                self.pending = Some((last, on));
+                self.pending = Some((last, seen, on));
             }
             _ => {}
         }
@@ -180,7 +186,7 @@ impl Status {
                 &body,
             );
         }
-        self.pending = Some((self.bus.serial(), false));
+        self.pending = Some((self.bus.serial(), 0, false));
     }
 }
 
@@ -346,7 +352,7 @@ mod tests {
         b.set_nonblocking(true).unwrap();
         let mut s = Status {
             bus: Bus::over(a),
-            pending: Some((5, false)),
+            pending: Some((5, 0, false)),
             again: false,
         };
         let mut sent = || b.read(&mut [0u8; 4096]).unwrap_or(0);
@@ -366,7 +372,7 @@ mod tests {
             "an off from before the change isn't the answer"
         );
         assert!(sent() > 0, "asked again");
-        assert_eq!(s.pending, Some((s.bus.serial(), false)));
+        assert_eq!(s.pending, Some((s.bus.serial(), 0, false)));
     }
 
     /// A bus that answers after `TIMEOUT` reads as off at first, holds
@@ -475,13 +481,33 @@ mod tests {
             let (a, _b) = UnixStream::pair().unwrap();
             let mut s = Status {
                 bus: Bus::over(a),
-                pending: Some((4, false)),
+                pending: Some((4, 0, false)),
                 again: false,
             };
             let one = parse(&reply(3, first)).unwrap().unwrap().0;
             assert_eq!(s.handle(one).unwrap(), None);
             let two = parse(&reply(4, second)).unwrap().unwrap().0;
             assert_eq!(s.handle(two).unwrap(), Some(want));
+        }
+    }
+
+    /// The answers in either order, as at-spi2-core 2.62 sends them when
+    /// Orca is running: its error for ScreenReaderEnabled (which it no
+    /// longer has) before IsEnabled's true. Both are needed first.
+    #[test]
+    fn answers_in_either_order() {
+        use crate::dbus::tests::error;
+        for second_first in [error(4), reply(4, false)] {
+            let (a, _b) = UnixStream::pair().unwrap();
+            let mut s = Status {
+                bus: Bus::over(a),
+                pending: Some((4, 0, false)),
+                again: false,
+            };
+            let early = parse(&second_first).unwrap().unwrap().0;
+            assert_eq!(s.handle(early).unwrap(), None, "the first Get is still out");
+            let late = parse(&reply(3, true)).unwrap().unwrap().0;
+            assert_eq!(s.handle(late).unwrap(), Some(true));
         }
     }
 }

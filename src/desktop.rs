@@ -75,6 +75,9 @@ pub struct Desktop {
     bus: Bus,
     /// The Reads in flight: the serial of the first, and what's come back.
     pending: Option<(u32, Settings)>,
+    /// Which Reads have answered, bit n for the nth: a bus may answer
+    /// them in any order.
+    answered: u8,
     /// A signal came while Reads were in flight: read again once they're in.
     again: bool,
     /// The settings last answered. A Read that fails (the portal stopping)
@@ -97,6 +100,7 @@ impl Desktop {
             let mut desktop = Desktop {
                 bus: Bus::open_at(addresses, TIMEOUT)?,
                 pending: None,
+                answered: 0,
                 again: false,
                 known: Settings::default(),
             };
@@ -180,7 +184,8 @@ impl Desktop {
                 if msg.kind == RETURN {
                     settings.set((s - first) as usize, dbus::variant(&msg.body));
                 }
-                if s == last {
+                self.answered |= 1 << (s - first);
+                if self.answered == (1 << READS.len()) - 1 {
                     self.pending = None;
                     self.known = settings;
                     if self.again {
@@ -210,6 +215,7 @@ impl Desktop {
                 .call(out, PORTAL, PATH, SETTINGS, "Read", "ss", &body);
         }
         self.pending = Some((first, self.known));
+        self.answered = 0;
     }
 
     fn send_ask(&mut self) -> io::Result<()> {
@@ -259,6 +265,7 @@ mod tests {
         Desktop {
             bus: Bus::over(a),
             pending: None,
+            answered: 0,
             again: false,
             known,
         }
@@ -279,6 +286,17 @@ mod tests {
         let (first, _) = d.pending.unwrap();
         assert_eq!(d.handle(message(&error(first))).unwrap(), None);
         let s = d.handle(message(&error(first + 1))).unwrap();
+        assert_eq!(s, Some(LIGHT_LARGE));
+    }
+
+    /// The answers in any order: the second Read's before the first's.
+    #[test]
+    fn answers_in_either_order() {
+        let mut d = watching(Settings::default());
+        d.send_ask().unwrap();
+        let (first, _) = d.pending.unwrap();
+        assert_eq!(d.handle(scale(first + 1, 1.5)).unwrap(), None);
+        let s = d.handle(scheme(first, 2)).unwrap();
         assert_eq!(s, Some(LIGHT_LARGE));
     }
 
@@ -355,6 +373,7 @@ mod tests {
             let mut d = Desktop {
                 bus: Bus::over(a),
                 pending: Some((3, Settings::default())),
+                answered: 0,
                 again: false,
                 known: Settings::default(),
             };
@@ -532,6 +551,7 @@ mod tests {
         let mut d = Desktop {
             bus: Bus::over(a),
             pending: Some((3, Settings::default())),
+            answered: 0,
             again: false,
             known: Settings::default(),
         };
