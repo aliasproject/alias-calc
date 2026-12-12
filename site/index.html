@@ -178,7 +178,16 @@
 <p class="small">On aliasOS, it's in the aliasOS package repository:</p>
 <div class="code" data-copy-what="the aliasOS install command"><pre><code><span class="prompt">$ </span>sudo pacman -S alias-calc</code></pre></div>
 </div>
-<p class="small">Packages for other distributions aren't published yet. Until then, build from source.</p>
+<div class="package">
+<p class="small">On Arch Linux and its derivatives, it's in the AUR:</p>
+<div class="code" data-copy-what="the AUR install command"><pre><code><span class="prompt">$ </span>yay -S alias-calc</code></pre></div>
+</div>
+<div class="package">
+<p class="small">Elsewhere, download the build for your machine (x86_64 or aarch64) from the <a href="https://github.com/aliasproject/alias-calc/releases/latest">latest release</a>, unpack it and run <code>./install.sh</code> inside. It installs into <code>~/.local</code>, as from source.</p>
+</div>
+<p class="small">The downloads need glibc 2.39 or newer.</p>
+<h3>Where it runs</h3>
+<p class="small">It's used daily on aliasOS (Hyprland). It's checked in test containers on GNOME's mutter, where it draws its own title bar, and on KDE Plasma's KWin, Sway, COSMIC and weston.</p>
 </div>
 </div>
 </section>
