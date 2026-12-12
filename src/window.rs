@@ -978,6 +978,9 @@ impl App {
 
     /// Does what a title bar button says.
     fn bar_action(&mut self, button: titlebar::Button) {
+        if trace::on() {
+            trace::mark(&format!("title bar button: {button:?}"));
+        }
         match button {
             titlebar::Button::Minimise => self.window.set_minimized(),
             titlebar::Button::Maximise if self.bar.is_some_and(|b| b.maximized) => {
@@ -1001,6 +1004,13 @@ impl App {
         self.bar_focus = moved.button;
         self.focus_visible = true;
         self.dirty = true;
+        if trace::on() {
+            trace::mark(&match (moved.button, moved.key) {
+                (Some(button), _) => format!("keyboard focus: {button:?}"),
+                (None, Some((r, c))) => format!("keyboard focus: key {r},{c}"),
+                (None, None) => "keyboard focus: none".into(),
+            });
+        }
     }
 
     /// The buffer's size in pixels for the current logical size and scale.
@@ -1518,6 +1528,10 @@ impl PointerHandler for App {
             };
             match event.kind {
                 PointerEventKind::Enter { serial } => {
+                    if trace::on() {
+                        let (x, y) = event.position;
+                        trace::mark(&format!("pointer entered at {x:.0},{y:.0}"));
+                    }
                     self.input_serial = Some(serial);
                     self.pointer_serial = Some(serial);
                     // A new enter needs the cursor set again.
@@ -1542,8 +1556,14 @@ impl PointerHandler for App {
                     self.end_notice();
                     match (hit, &self.input_seat) {
                         (Some(Hit::Button(button)), _) => self.bar_down = Some(button),
-                        (Some(Hit::Title), Some(seat)) => self.window.move_(seat, serial),
+                        (Some(Hit::Title), Some(seat)) => {
+                            trace::mark("move started");
+                            self.window.move_(seat, serial)
+                        }
                         (Some(Hit::Edge(edge)), Some(seat)) => {
+                            if trace::on() {
+                                trace::mark(&format!("resize started: {edge:?}"));
+                            }
                             self.window.resize(seat, serial, resize_edge(edge))
                         }
                         _ => {}
@@ -1562,6 +1582,7 @@ impl PointerHandler for App {
                     self.input_serial = Some(serial);
                     if let Some(seat) = &self.input_seat {
                         let (x, y) = self.mouse_at;
+                        trace::mark("window menu requested");
                         self.window
                             .show_window_menu(seat, serial, (x as i32, y as i32));
                     }
@@ -1629,6 +1650,9 @@ impl PointerHandler for App {
                     _ => Shape::Default,
                 };
                 if self.shape != Some(shape) {
+                    if trace::on() {
+                        trace::mark(&format!("cursor: {shape:?}"));
+                    }
                     cursor.set_shape(serial, shape);
                     self.shape = Some(shape);
                 }
