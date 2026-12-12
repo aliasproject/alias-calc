@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A tiny, instant calculator for Linux.</strong><br>
-  Exact decimal math, one thread, and a window on screen in 3 ms.
+  Exact decimal math, one thread, and a window on screen in 3 ms.<sup><a href="#fn1">1</a></sup>
 </p>
 
 <p align="center">
@@ -30,19 +30,21 @@
 
 ## Highlights
 
-- **Instant.** The window is on screen 3.0 ms after launch, using 2.4 MiB of memory.<sup>[1](#benchmark)</sup>
+- **Instant.** The window is on screen 3.0 ms after launch, using 2.4 MiB of memory.<sup><a href="#fn1">1</a></sup>
 - **Quiet.** One thread, and nothing wakes it while it's idle except the compositor's ping.
-- **Small.** A 1.13 MB binary. Besides the C runtime it links only libxkbcommon, with a pure-Rust Wayland client.
+- **Small.** A 1.13 MB binary. Besides the C runtime (libc, libm, libgcc_s) it links only libxkbcommon, with a pure-Rust Wayland client.
 - **Exact.** Numbers are decimals, not floats, so 0.1 + 0.2 is 0.3 and 16-digit integers show exactly.
-- **Follows your desktop.** It takes the live aliasOS or Omarchy theme, or the desktop's light or dark setting and text size, and stays readable to WCAG 2.2 AA in any of them.
+- **Follows your desktop.** It takes the live aliasOS or Omarchy theme, or the desktop's light or dark setting and GNOME's text size. Its built-in palettes meet WCAG 2.2 AA, and with any theme a colour that would be hard to read is adjusted.
 - **Keyboard and screen reader.** Every key has a shortcut, focus moves with Tab and the arrows, and each key is a named button for a screen reader.
 - **Scriptable.** `--keys`, `--eval` and `--render` run the real engine without a window, with JSON output.
 
-<sup>1</sup> Median of 10 runs of 0.1.2 with `bench/run`, on Hyprland 0.57 with a 4K display at scale 1. Memory is proportional set size. The binary size is the 0.2.0 release build.
+<a id="fn1"></a><sup>1</sup> Median of 10 runs of 0.1.2 with [`bench/run`](#benchmark), on Hyprland 0.57 with a 4K display at scale 1, as on the [website](https://aliasproject.github.io/alias-calc/#benchmarks). Memory is proportional set size. The binary size is the 0.2.0 release build.
 
 ## Install
 
 Alias Calc runs on Wayland desktops. It's benchmarked on Hyprland, and checked in test containers on GNOME, KDE Plasma, Sway, COSMIC and weston.
+
+Each option installs `bin/alias-calc`, the screen reader library in `lib/alias-calc/`, the desktop entry (`packaging/com.aliasproject.calc.desktop`, "Calculator" in the launcher) and the icons (`packaging/icons`).
 
 **Download.** Take the build for your machine (x86_64 or aarch64) from the [latest release](https://github.com/aliasproject/alias-calc/releases/latest), unpack it and run `./install.sh` inside. It installs into `~/.local` and needs glibc 2.39 or newer and libxkbcommon.
 
@@ -60,8 +62,6 @@ cd alias-calc
 ./install.sh              # build, then install into ~/.local
 ./install.sh uninstall
 ```
-
-It installs `bin/alias-calc`, the screen reader library in `lib/alias-calc/`, the desktop entry (`packaging/com.aliasproject.calc.desktop`, "Calculator" in the launcher) and the icons (`packaging/icons`).
 
 An AUR PKGBUILD is kept in `packaging/aur/`, ready for the AUR but not published there yet; it builds from the signed tag, as aliasOS's does.
 
@@ -91,7 +91,7 @@ On other desktops (GNOME, KDE, COSMIC), with neither theme, the calculator follo
 
 ### Title bar
 
-Where the compositor draws no window frame (GNOME and weston, which offer no `xdg-decoration`), the calculator draws its own title bar, 44 px tall, on top of the same 320x480 window. Hyprland, Sway, KDE Plasma and COSMIC draw their own frames, so there the bar never appears.
+Where the compositor draws no window frame (GNOME and weston, which offer no `xdg-decoration`), the calculator draws its own title bar, 44 px tall, on top of the same 320x480 window. Hyprland, Sway, KDE Plasma and COSMIC draw their own frames, so there the bar never appears and nothing changes.
 
 - Drag the title to move the window, and right-click it for the compositor's window menu.
 - Drag within 6 px of any edge to resize, except over the buttons, which keep the top-right corner.
@@ -149,13 +149,13 @@ Linear project: Alias Calc (P-ALI-28). Notes for agents are in [`CLAUDE.md`](CLA
 cargo build --workspace --release
 ```
 
-The binary is `target/release/alias-calc`. The aim is to link nothing beyond libc and `libxkbcommon` (for keyboard layouts), with a pure-Rust Wayland client.
+The binary is `target/release/alias-calc`. Besides the C runtime (libc, libm, libgcc_s), it links only `libxkbcommon` (for keyboard layouts), with a pure-Rust Wayland client, and the aim is to keep it that way.
 
 Screen reader support is a separate library, `target/release/libalias_calc_a11y.so` (the `a11y/` crate, with AccessKit). The calculator loads it only when accessibility is on (or `ALIAS_CALC_A11Y=1` asks for it), from beside its binary, from `lib/alias-calc/` beside the binary's `bin/` (where `install.sh` puts it), or from `/usr/lib/alias-calc/`. A package installs it to `/usr/lib/alias-calc/`, built with its own size-first profile (`cargo build --profile release-a11y -p alias-calc-a11y`, into `target/release-a11y/`): 1.9 MB instead of 2.7 MB.
 
 ### Packaging
 
-A release tarball (`alias-calc-VERSION-ARCH-linux.tar.gz`, x86_64 or aarch64) comes from the release workflow when a signed version tag is pushed. It holds the built binary and library beside `install.sh`, which then installs those without building. `THIRD-PARTY-LICENSES` in it holds the licence notices of every crate built into the binary and the library, written by `packaging/tools/third-party-licenses`.
+A release tarball (`alias-calc-VERSION-ARCH-linux.tar.gz`, x86_64 or aarch64) comes from the release workflow when a version tag on main is pushed, as a draft release. The workflow doesn't check the tag's signature: check it with `git tag -v` before publishing the draft. It holds the built binary and library beside `install.sh`, which then installs those without building. `THIRD-PARTY-LICENSES` in it holds the licence notices of every crate built into the binary and the library, written by `packaging/tools/third-party-licenses`.
 
 aliasOS packages it from the `alias-calc` PKGBUILD in aliasos-pkgs, which builds both first and then runs `PREFIX=/usr DESTDIR="$pkgdir" BIN=target/release/alias-calc LIB=target/release-a11y/libalias_calc_a11y.so ./install.sh`: with `BIN` and `LIB` set, nothing is built.
 
