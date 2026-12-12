@@ -8,18 +8,25 @@ events. What happened is read back from the app's trace (ALIAS_CALC_TRACE)
 and, for the keyboard, from what Orca says.
 
   input.py mouse LOG        LOG: the trace of an app just started
+  input.py minimise LOG
   input.py keys LOG ORCA    ORCA: Orca's debug log, Orca already running
 
 mouse: finds the window, drags the title to move it, then on each edge
-and corner checks the cursor and drags to resize it; presses Minimise and
+and corner checks the cursor and drags to resize it; holds Minimise and
 drags off it (nothing happens), right-clicks the title for the window
-menu, and clicks Maximise, Restore and Close.
+menu, and hovers and clicks Maximise, Restore and Close.
+
+minimise: hovers and clicks Minimise, in a window of its own.
 
 keys: Tab shows focus, Shift+Tab goes from the first key to Close, Left
 and Right step along the bar, Space maximises, Enter restores, Tab goes
 past Close back to the first key, Tab past the last key (=) goes to
 Minimise, and Enter on Minimise minimises. Orca
 must have said each button's name as focus reached it.
+
+The trace lines it waits for (pointer, hover, held, cursor, move,
+resize, window menu, keyboard focus, title bar button) are written in
+src/window.rs: rewording one there fails this test, on purpose.
 
 Prints each step and exits 1 on the first miss."""
 
@@ -148,8 +155,33 @@ class Mutter:
         """Presses `codes` together, then lets them go in reverse."""
         for c in codes:
             self.notify("NotifyKeyboardKeycode", "(ub)", c, True)
+            time.sleep(0.03)
         for c in reversed(codes):
             self.notify("NotifyKeyboardKeycode", "(ub)", c, False)
+            time.sleep(0.03)
+        # As a person types: Shift let go well before the next key, so it
+        # can't count as held for it.
+        time.sleep(0.15)
+
+
+def where(m, trace, x, y):
+    """The window's origin on the screen: the pointer goes to (x, y), which
+    must be on the window, and the app says where that is in it. The last
+    such line counts: the move goes by the screen's corner."""
+    trace.settle(0.1)
+    m.to(x, y)
+    pattern = re.compile(r"pointer (?:entered )?at (-?\d+),(-?\d+)$")
+    deadline = time.monotonic() + 3
+    while True:
+        found = [p for l in trace.lines()[trace.read:] if (p := pattern.search(l))]
+        if found:
+            time.sleep(0.1)
+            found = [p for l in trace.lines()[trace.read:] if (p := pattern.search(l))]
+            trace.settle(0)
+            return x - int(found[-1][1]), y - int(found[-1][2])
+        if time.monotonic() > deadline:
+            fail(f"the pointer at {x},{y} isn't on the window")
+        time.sleep(0.05)
 
 
 def mouse(trace):
@@ -226,10 +258,12 @@ def mouse(trace):
         fail(f"after the resizes the window isn't at {ox},{oy}: entered at {found[1]},{found[2]}, not 50,300")
 
     # A press on Minimise that's dragged off before the release does
-    # nothing, as on a key.
+    # nothing, as on a key. The hover and hold say the press landed on it.
     m.to(ox + w - 2 * BAR - BAR // 2, oy + BAR // 2)
+    trace.wait("hover: Some\\(Minimise\\)$", what="hover on Minimise")
     trace.settle()
     m.button(BTN_LEFT, True)
+    trace.wait("held: Minimise$")
     m.drag(ox + 60, oy + BAR // 2)
     m.button(BTN_LEFT, False)
     time.sleep(0.5)
@@ -237,7 +271,7 @@ def mouse(trace):
     if pressed:
         fail(f"a press dragged off Minimise still did something: {pressed}")
     trace.settle()
-    print("mouse: pressing Minimise and dragging off it does nothing")
+    print("mouse: Minimise held, then dragged off: nothing happens")
 
     # A right click on the title asks for the window menu. (Bare mutter has
     # no menu to show: GNOME Shell draws it.)
@@ -247,30 +281,46 @@ def mouse(trace):
     print("mouse: right-click on the title asked for the window menu")
 
     # Maximise, then Restore (the same button), then Close.
-    m.to(ox + w - BAR - BAR // 2, oy + BAR // 2)
-    trace.settle()
-    m.click()
-    trace.wait("title bar button: Maximise")
+    click(m, trace, "Maximise", ox + w - BAR - BAR // 2, oy + BAR // 2)
     while (size := trace.size()) != SCREEN:
         pass
-    print(f"mouse: Maximise filled the screen ({size[0]}x{size[1]})")
-    m.to(SCREEN[0] - BAR - BAR // 2, BAR // 2)
-    trace.settle()
-    m.click()
-    trace.wait("title bar button: Maximise", what="Restore pressed")
+    # The size comes before the place: wait for the window to reach 0,0.
+    deadline = time.monotonic() + 3
+    while (at := where(m, trace, SCREEN[0] // 2, SCREEN[1] // 2)) != (0, 0):
+        if time.monotonic() > deadline:
+            fail(f"Maximise filled the screen's size but the window is at {at}, not 0,0")
+    print(f"mouse: Maximise filled the screen ({size[0]}x{size[1]} at 0,0)")
+    click(m, trace, "Maximise", SCREEN[0] - BAR - BAR // 2, BAR // 2, "Restore")
     while (size := trace.size()) != (w, h):
         pass
-    print(f"mouse: Restore put it back to {w}x{h}")
-    # Out and back in, as the window may have moved.
-    m.to(1, SCREEN[1] - 1)
-    m.to(ox + w - BAR // 2, oy + BAR // 2)
-    found = trace.wait(r"pointer entered at (\d+),(\d+)", what="the pointer entering")
-    if abs(int(found[1]) - (w - BAR // 2)) > 1:
-        fail(f"after Restore the window moved: entered at {found[1]},{found[2]}")
-    trace.settle()
-    m.click()
-    trace.wait("title bar button: Close")
-    print("mouse: Close pressed")
+    deadline = time.monotonic() + 3
+    while (at := where(m, trace, ox + w // 2, oy + h // 2)) != (ox, oy):
+        if time.monotonic() > deadline:
+            fail(f"Restore put back {w}x{h} but at {at}, not {ox},{oy}")
+    print(f"mouse: Restore put it back to {w}x{h} at {ox},{oy}")
+    click(m, trace, "Close", ox + w - BAR // 2, oy + BAR // 2)
+
+
+def click(m, trace, button, x, y, label=None):
+    """Hovers `button` at (x, y) on the screen, then presses and releases
+    it there: each step must show in the trace."""
+    m.to(x, y)
+    trace.wait(f"hover: Some\\({button}\\)$", what=f"hover on {label or button}")
+    trace.settle(0.1)
+    m.button(BTN_LEFT, True)
+    trace.wait(f"held: {button}$", what=f"{label or button} held")
+    m.button(BTN_LEFT, False)
+    trace.wait(f"title bar button: {button}$", what=f"{label or button} pressed")
+    print(f"mouse: {label or button}: hovered, held, released")
+
+
+def minimise(trace):
+    """A click on Minimise, in a window of its own: bare mutter has no way
+    back from minimised, so it's the last thing a window can do."""
+    m = Mutter()
+    trace.wait("frame committed", what="the first frame")
+    ox, oy = where(m, trace, SCREEN[0] // 2, SCREEN[1] // 2)
+    click(m, trace, "Minimise", ox + 320 - 2 * BAR - BAR // 2, oy + BAR // 2)
 
 
 def keys(trace, orca_log):
@@ -279,18 +329,22 @@ def keys(trace, orca_log):
     trace.wait("frame committed", what="the first frame")
     # Until the compositor has given the window keyboard focus, keys go
     # nowhere: Tab until the first one shows focus.
+    # The first Tab that arrives only shows focus where it is, on the
+    # first key, so a Tab that comes late can't land anywhere else.
+    trace.settle(0.2)
+    seen = []
     for _ in range(10):
-        trace.settle(0.2)
         m.keys(TAB)
         try_until = time.monotonic() + 0.5
-        lines = []
-        while time.monotonic() < try_until and not lines:
-            lines = [l for l in trace.lines()[trace.read:] if "keyboard focus: key 0,0" in l]
+        while time.monotonic() < try_until and not seen:
+            seen = [l for l in trace.lines()[trace.read:] if "keyboard focus:" in l]
             time.sleep(0.05)
-        if lines:
+        if seen:
             break
     else:
         fail("Tab never reached the window")
+    if not seen[0].endswith("keyboard focus: key 0,0"):
+        fail(f"the first Tab didn't show focus on the first key: {seen[0]}")
     trace.settle()
     print("keys: Tab shows focus on the first key")
     said = Spoken(orca_log)
@@ -301,14 +355,14 @@ def keys(trace, orca_log):
         print(f"keys: {label}: {want}")
 
     step((SHIFT, TAB), "Close", "Shift+Tab from the first key")
-    said.wait("Close")
+    said.wait("Close button")
     step((LEFT,), "Maximise", "Left")
-    said.wait("Maximise")
+    said.wait("Maximise button")
     step((LEFT,), "Minimise", "Left")
-    said.wait("Minimise")
+    said.wait("Minimise button")
     step((LEFT,), "Minimise", "Left at the end stays")
     step((RIGHT,), "Maximise", "Right")
-    said.wait("Maximise")
+    said.wait("Maximise button")
 
     m.keys(SPACE)
     trace.wait("title bar button: Maximise")
@@ -327,9 +381,7 @@ def keys(trace, orca_log):
     step((SHIFT, TAB), "Close", "Shift+Tab")
     step((LEFT,), "Maximise", "Left")
     step((LEFT,), "Minimise", "Left")
-    m.keys(SHIFT, TAB)
-    last = trace.wait(r"keyboard focus: key (\d+,\d+)$", what="focus on the last key")[1]
-    print(f"keys: Shift+Tab from Minimise: the last key ({last})")
+    step((SHIFT, TAB), "key 4,3", "Shift+Tab from Minimise goes to the last key, =")
     step((TAB,), "Minimise", "Tab past the last key goes into the bar")
     m.keys(ENTER)
     trace.wait("title bar button: Minimise")
@@ -341,10 +393,13 @@ class Spoken:
     they come."""
 
     def __init__(self, path):
+        """From what's in the log now: what Orca said before doesn't count."""
         self.path = path
-        self.read = 0
+        with open(path, errors="replace") as f:
+            self.read = len(f.read().splitlines())
 
     def wait(self, name, seconds=3):
+        """Waits for Orca to say exactly `name`."""
         deadline = time.monotonic() + seconds
         pattern = re.compile(r"SPEECH OUTPUT: '([^']*)'")
         while True:
@@ -352,7 +407,7 @@ class Spoken:
                 lines = f.read().splitlines()
             for i in range(self.read, len(lines)):
                 found = pattern.search(lines[i])
-                if found and name in found[1]:
+                if found and found[1] == name:
                     self.read = i + 1
                     print(f"orca: said {found[1]!r}")
                     return
@@ -365,6 +420,8 @@ class Spoken:
 def main():
     if sys.argv[1:2] == ["mouse"] and len(sys.argv) == 3:
         mouse(Trace(sys.argv[2]))
+    elif sys.argv[1:2] == ["minimise"] and len(sys.argv) == 3:
+        minimise(Trace(sys.argv[2]))
     elif sys.argv[1:2] == ["keys"] and len(sys.argv) == 4:
         keys(Trace(sys.argv[2]), sys.argv[3])
     else:

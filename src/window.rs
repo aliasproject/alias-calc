@@ -1526,6 +1526,9 @@ impl PointerHandler for App {
                 Some(Hit::Button(button)) => Some(button),
                 _ => None,
             };
+            if trace::on() && self.bar_hover != bar_before.0 {
+                trace::mark(&format!("hover: {:?}", self.bar_hover));
+            }
             match event.kind {
                 PointerEventKind::Enter { serial } => {
                     if trace::on() {
@@ -1555,7 +1558,12 @@ impl PointerHandler for App {
                     self.input_serial = Some(serial);
                     self.end_notice();
                     match (hit, &self.input_seat) {
-                        (Some(Hit::Button(button)), _) => self.bar_down = Some(button),
+                        (Some(Hit::Button(button)), _) => {
+                            if trace::on() {
+                                trace::mark(&format!("held: {button:?}"));
+                            }
+                            self.bar_down = Some(button)
+                        }
                         (Some(Hit::Title), Some(seat)) => {
                             trace::mark("move started");
                             self.window.move_(seat, serial)
@@ -1638,6 +1646,10 @@ impl PointerHandler for App {
                     {
                         self.press(ui::action(cell));
                     }
+                }
+                PointerEventKind::Motion { .. } if trace::on() => {
+                    let (x, y) = event.position;
+                    trace::mark(&format!("pointer at {x:.0},{y:.0}"));
                 }
                 _ => {}
             }

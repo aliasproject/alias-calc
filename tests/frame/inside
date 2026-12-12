@@ -62,6 +62,9 @@ if [ $comp = mutter ]; then
   kill -0 $app 2>/dev/null && { kill $app; fail "a click on Close didn't end the app"; }
   wait $app 2>/dev/null
   echo "a click on Close ended the app"
+  ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/minimise.log 2>&1 & app=$!
+  python3 -I /w/input.py minimise /tmp/minimise.log || { kill $app; fail "Minimise"; }
+  kill $app 2>/dev/null; wait $app 2>/dev/null
   orca --debug-file /tmp/orca.log >/dev/null 2>&1 & orca=$!
   sleep 3
   ALIAS_CALC_TRACE=1 /tmp/app/alias-calc >/tmp/keys.log 2>&1 & app=$!
