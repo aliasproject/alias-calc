@@ -10,13 +10,15 @@ and, for the keyboard, from what Orca says.
   input.py mouse LOG        LOG: the trace of an app just started
   input.py keys LOG ORCA    ORCA: Orca's debug log, Orca already running
 
-mouse: finds the window, then checks the resize cursors on its edges,
-drags the title to move it, drags a corner to resize it, right-clicks the
-title for the window menu, and clicks Maximise, Restore and Close.
+mouse: finds the window, drags the title to move it, then on each edge
+and corner checks the cursor and drags to resize it; presses Minimise and
+drags off it (nothing happens), right-clicks the title for the window
+menu, and clicks Maximise, Restore and Close.
 
 keys: Tab shows focus, Shift+Tab goes from the first key to Close, Left
 and Right step along the bar, Space maximises, Enter restores, Tab goes
-past Close back to the first key, and Enter on Minimise minimises. Orca
+past Close back to the first key, Tab past the last key (=) goes to
+Minimise, and Enter on Minimise minimises. Orca
 must have said each button's name as focus reached it.
 
 Prints each step and exits 1 on the first miss."""
@@ -164,18 +166,9 @@ def mouse(trace):
     w, h = 320, 320 + 160 + BAR  # tests/frame/inside checks 320x524 first
     print(f"mouse: window at {ox},{oy}")
 
-    # The cursor shows where a drag resizes from.
-    for name, x, y in [
-        ("EResize", ox + w - 2, oy + h // 2),
-        ("SeResize", ox + w - 2, oy + h - 2),
-        ("NResize", ox + w // 2, oy + 2),
-        ("WResize", ox + 2, oy + h // 2),
-        ("Default", ox + 60, oy + BAR // 2),
-    ]:
-        m.to(x, y)
-        trace.wait(f"cursor: {name}$")
-    print("mouse: resize cursors on the right, corner, top and left edges; default on the title")
-
+    # Over the title, the default cursor.
+    m.to(ox + 60, oy + BAR // 2)
+    trace.wait("cursor: Default$")
     # Dragging the title moves the window.
     m.to(ox + 60, oy + BAR // 2)
     m.button(BTN_LEFT, True)
@@ -194,19 +187,57 @@ def mouse(trace):
         fail(f"after a {dx},{dy} drag the window isn't where it should be: entered at {found[1]},{found[2]}, not 50,300")
     print(f"mouse: dragging the title moved the window by {dx},{dy}")
 
-    # Dragging the bottom right corner resizes it.
-    m.to(ox + w - 2, oy + h - 2)
+    # Each edge and corner: its cursor, then a drag 20 px outward resizes
+    # the window that way. Not the top right corner: Close keeps it.
+    for edge, cursor, (ex, ey), (gx, gy) in [
+        ("Right", "EResize", (1, 0.5), (1, 0)),
+        ("Bottom", "SResize", (0.5, 1), (0, 1)),
+        ("Left", "WResize", (0, 0.5), (-1, 0)),
+        ("Top", "NResize", (0.5, 0), (0, -1)),
+        ("BottomRight", "SeResize", (1, 1), (1, 1)),
+        ("BottomLeft", "SwResize", (0, 1), (-1, 1)),
+        ("TopLeft", "NwResize", (0, 0), (-1, -1)),
+    ]:
+        # 2 px inside the edge, well within its 6.
+        x = ox + (2 if ex == 0 else w - 2 if ex == 1 else w // 2 - 40)
+        y = oy + (2 if ey == 0 else h - 2 if ey == 1 else h // 2)
+        m.to(x, y)
+        trace.wait(f"cursor: {cursor}$", what=f"the {edge} cursor")
+        trace.settle()
+        m.button(BTN_LEFT, True)
+        trace.wait(f"resize started: {edge}$")
+        m.drag(x + 20 * gx, y + 20 * gy)
+        m.button(BTN_LEFT, False)
+        want = (w + 20 * abs(gx), h + 20 * abs(gy))
+        deadline = time.monotonic() + 3
+        while (size := trace.size()) != want:
+            if time.monotonic() > deadline:
+                fail(f"after a 20 px {edge} drag the window is {size}, not {want}")
+        w, h = want
+        # The left and top edges move the window's origin with them.
+        ox, oy = ox + min(gx, 0) * 20, oy + min(gy, 0) * 20
+        trace.settle()
+        print(f"mouse: {edge}: the {cursor} cursor, and a drag resized it to {w}x{h}")
+    # Where it is now, checked as after the move.
+    m.to(1, SCREEN[1] - 1)
+    m.to(ox + 50, oy + 300)
+    found = trace.wait(r"pointer entered at (\d+),(\d+)", what="the pointer entering")
+    if abs(int(found[1]) - 50) > 1 or abs(int(found[2]) - 300) > 1:
+        fail(f"after the resizes the window isn't at {ox},{oy}: entered at {found[1]},{found[2]}, not 50,300")
+
+    # A press on Minimise that's dragged off before the release does
+    # nothing, as on a key.
+    m.to(ox + w - 2 * BAR - BAR // 2, oy + BAR // 2)
     trace.settle()
     m.button(BTN_LEFT, True)
-    trace.wait("resize started: BottomRight")
-    m.drag(ox + w - 2 + 80, oy + h - 2 + 40)
+    m.drag(ox + 60, oy + BAR // 2)
     m.button(BTN_LEFT, False)
-    deadline = time.monotonic() + 3
-    while (w2 := trace.size()) and w2 != (w + 80, h + 40):
-        if time.monotonic() > deadline:
-            fail(f"after an 80,40 corner drag the window is {w2}, not {(w + 80, h + 40)}")
-    w, h = w2
-    print(f"mouse: dragging the corner resized the window to {w}x{h}")
+    time.sleep(0.5)
+    pressed = [l for l in trace.lines()[trace.read:] if "title bar button" in l or "move started" in l]
+    if pressed:
+        fail(f"a press dragged off Minimise still did something: {pressed}")
+    trace.settle()
+    print("mouse: pressing Minimise and dragging off it does nothing")
 
     # A right click on the title asks for the window menu. (Bare mutter has
     # no menu to show: GNOME Shell draws it.)
@@ -296,6 +327,10 @@ def keys(trace, orca_log):
     step((SHIFT, TAB), "Close", "Shift+Tab")
     step((LEFT,), "Maximise", "Left")
     step((LEFT,), "Minimise", "Left")
+    m.keys(SHIFT, TAB)
+    last = trace.wait(r"keyboard focus: key (\d+,\d+)$", what="focus on the last key")[1]
+    print(f"keys: Shift+Tab from Minimise: the last key ({last})")
+    step((TAB,), "Minimise", "Tab past the last key goes into the bar")
     m.keys(ENTER)
     trace.wait("title bar button: Minimise")
     print("keys: Enter on Minimise minimised it")
