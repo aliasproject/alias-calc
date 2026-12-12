@@ -1,6 +1,6 @@
 pkgbase = alias-calc
 	pkgdesc = A tiny, instant calculator for Wayland desktops
-	pkgver = 0.1.2
+	pkgver = 0.2.0
 	pkgrel = 1
 	url = https://github.com/aliasproject/alias-calc
 	arch = x86_64
@@ -17,7 +17,7 @@ pkgbase = alias-calc
 	optdepends = orca: screen reader support
 	options = !lto
 	options = !debug
-	source = alias-calc::git+https://github.com/aliasproject/alias-calc.git#tag=v0.1.2
+	source = alias-calc::git+https://github.com/aliasproject/alias-calc.git#tag=v0.2.0
 	sha256sums = SKIP
 
 pkgname = alias-calc
