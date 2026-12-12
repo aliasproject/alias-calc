@@ -13,8 +13,8 @@
 # pkgver changes. After changing either, regenerate .SRCINFO with
 # makepkg --printsrcinfo > .SRCINFO.
 pkgname=alias-calc
-_commit='59d1ace998c6b85fa2b904dbc3fc4906907839e3'
-pkgver=0.1.2
+_commit='396a7461013dc28d48a72fa0fe9d0774542e1516'
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='A tiny, instant calculator for Wayland desktops'
 arch=('x86_64' 'aarch64')
@@ -50,12 +50,9 @@ build() {
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release -p alias-calc
   cargo build --frozen --profile release-a11y -p alias-calc-a11y
-  # The licence notices of every crate built in (releases from 0.1.3 have
-  # the generator).
-  if [[ -x packaging/tools/third-party-licenses ]]; then
-    CARGO_NET_OFFLINE=true packaging/tools/third-party-licenses \
-      "$(rustc -vV | sed -n 's/host: //p')" > THIRD-PARTY-LICENSES
-  fi
+  # The licence notices of every crate built in.
+  CARGO_NET_OFFLINE=true packaging/tools/third-party-licenses \
+    "$(rustc -vV | sed -n 's/host: //p')" > THIRD-PARTY-LICENSES
 }
 
 check() {
@@ -70,7 +67,5 @@ package() {
     LIB=target/release-a11y/libalias_calc_a11y.so ./install.sh
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
-  if [[ -f THIRD-PARTY-LICENSES ]]; then
-    install -Dm644 THIRD-PARTY-LICENSES "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-LICENSES"
-  fi
+  install -Dm644 THIRD-PARTY-LICENSES "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-LICENSES"
 }
