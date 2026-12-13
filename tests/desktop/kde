@@ -43,10 +43,12 @@ busctl --user emit /KDEPlatformTheme org.kde.KDEPlatformTheme refreshFonts
 sleep 0.5; grim /out/kde-20pt.png
 grep -q "text size changed" /tmp/live.log && echo "at 20 pt: text size changed, $(size)" || { echo "FAIL: no text size change after refreshFonts"; fail=1; }
 kill $app; wait $app 2>/dev/null
-font 15
+# At 10 pt, the Plasma default, so every build draws the same 320x480 frame:
+# a larger font draws a larger first frame, which costs more to draw.
+font 10
 # What it costs, before against after, taking turns so neither gets the
 # quieter moments: the first frame (ms) over 10 launches each; then, per
-# build, open fds and wakeups in 5 idle seconds, counted as the kernel's
+# build, open fds and wakeups in 5 idle seconds, counted as the kernel
 # voluntary context switches (every sleep the app wakes from: Wayland,
 # D-Bus or anything else).
 first() { ALIAS_CALC_TRACE=1 $1 >/tmp/t.log 2>&1 & a=$!; sleep 0.4; grep -m1 "frame committed" /tmp/t.log | awk "{print \$2}"; kill $a; wait $a 2>/dev/null; }
