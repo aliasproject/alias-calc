@@ -8,8 +8,9 @@
 //! - `org.gnome.desktop.interface` `text-scaling-factor`: GNOME's Large
 //!   Text and its scaling slider (1.0 is the default).
 //! - On KDE Plasma (`XDG_CURRENT_DESKTOP` names KDE), the general font's
-//!   point size in `~/.config/kdeglobals` (`[General] font`) over Plasma's
-//!   default of 10 pt (ALI-3123). The portal offers that font too, but as
+//!   point size in `kdeglobals` (`[General] font`) over Plasma's default of
+//!   10 pt (ALI-3123): `~/.config/kdeglobals`, else the system's
+//!   `/etc/xdg/kdeglobals`, as KConfig layers them. The portal offers that font too, but as
 //!   it was when the portal started: it never follows a change. So the file
 //!   is read once at start, and again when Plasma announces a change on the
 //!   same connection: `ConfigChanged` on `/kdeglobals` (kwriteconfig6
@@ -69,21 +70,37 @@ const KDE_MATCHES: [&str; 2] = [
 /// fontssettings.kcfg).
 const KDE_DEFAULT_PT: f32 = 10.0;
 
-/// `~/.config/kdeglobals` when the session is KDE Plasma's.
-fn kdeglobals() -> Option<PathBuf> {
+/// The system's kdeglobals, under the user's.
+const SYSTEM_KDEGLOBALS: &str = "/etc/xdg/kdeglobals";
+
+/// The kdeglobals files when the session is KDE Plasma's, the system's then
+/// the user's: a later file's font wins.
+fn kdeglobals() -> Option<Vec<PathBuf>> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok()?;
     if !desktop.split(':').any(|d| d.eq_ignore_ascii_case("KDE")) {
         return None;
     }
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".config/kdeglobals"))
+    Some(vec![
+        PathBuf::from(SYSTEM_KDEGLOBALS),
+        PathBuf::from(home).join(".config/kdeglobals"),
+    ])
 }
 
-/// The text scale `kdeglobals` sets: the general font's size over Plasma's
-/// default. None without the file or the key (Plasma's default, 1).
-fn kde_scale(path: &std::path::Path) -> Option<f32> {
-    let text = std::fs::read_to_string(path).ok()?;
-    general_font_pt(&text).map(|pt| pt / KDE_DEFAULT_PT)
+/// The text scale the kdeglobals files set: the general font's size over
+/// Plasma's default, from the last file that has one. 1 when none does,
+/// Plasma's default.
+fn kde_scale(paths: &[PathBuf]) -> f32 {
+    // The user's first: the system's is read only when it sets none.
+    paths
+        .iter()
+        .rev()
+        .find_map(|path| {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| general_font_pt(&text))
+        })
+        .map_or(1.0, |pt| pt / KDE_DEFAULT_PT)
 }
 
 /// The point size in `[General] font`, as KConfig writes it: a QFont
@@ -164,8 +181,9 @@ pub struct Desktop {
     /// The settings last answered. A Read that fails (the portal stopping)
     /// or answers something odd keeps its value from here.
     known: Settings,
-    /// On KDE Plasma, `kdeglobals`, and the text scale it set when last read.
-    kde: Option<(PathBuf, Option<f32>)>,
+    /// On KDE Plasma, the kdeglobals files, and the text scale they set
+    /// when last read.
+    kde: Option<(Vec<PathBuf>, f32)>,
 }
 
 impl Desktop {
@@ -180,7 +198,7 @@ impl Desktop {
 
     fn connect_at(
         addresses: Vec<SocketAddr>,
-        kdeglobals: Option<PathBuf>,
+        kdeglobals: Option<Vec<PathBuf>>,
     ) -> Option<(Desktop, Settings)> {
         let run = || -> io::Result<(Desktop, Settings)> {
             let mut desktop = Desktop {
@@ -196,14 +214,16 @@ impl Desktop {
             for rule in MATCHES {
                 desktop.bus.add_match(&mut out, rule);
             }
-            // The matches go first, so a change made while the file is
-            // read is still heard.
-            if let Some(path) = kdeglobals {
+            if let Some(paths) = kdeglobals {
+                // Matched before the files are read, so a change made
+                // while they're read is still heard.
                 for rule in KDE_MATCHES {
                     desktop.bus.add_match(&mut out, rule);
                 }
-                let scale = kde_scale(&path);
-                desktop.kde = Some((path, scale));
+                desktop.bus.send(&out)?;
+                out.clear();
+                let scale = kde_scale(&paths);
+                desktop.kde = Some((paths, scale));
             }
             desktop.ask(&mut out);
             desktop.bus.send(&out)?;
@@ -251,9 +271,10 @@ impl Desktop {
         }
     }
 
-    /// A reply to a Read, or a signal from any match (answered with fresh
-    /// Reads, so its body needn't be read). Some(settings) once every
-    /// reply is in.
+    /// A reply to a Read, or a signal from any match: the portal's are
+    /// answered with fresh Reads, and Plasma's by reading kdeglobals again,
+    /// so no signal's body needs reading. Some(settings) once every reply
+    /// is in, or when Plasma's font changed with no Reads out.
     fn handle(&mut self, msg: Message) -> io::Result<Option<Settings>> {
         if msg.kind == SIGNAL
             && matches!(
@@ -263,10 +284,10 @@ impl Desktop {
         {
             // Plasma's: read kdeglobals again. Only a new size is a
             // change; Reads in flight pick it up when they're answered.
-            let Some((path, scale)) = &mut self.kde else {
+            let Some((paths, scale)) = &mut self.kde else {
                 return Ok(None);
             };
-            let now = kde_scale(path);
+            let now = kde_scale(paths);
             if now == *scale {
                 return Ok(None);
             }
@@ -318,9 +339,9 @@ impl Desktop {
     }
 
     /// The portal's answers, with Plasma's text size in place of GNOME's on
-    /// KDE.
+    /// KDE: Plasma's default, 1, when kdeglobals sets none.
     fn with_kde(&self, mut settings: Settings) -> Settings {
-        if let Some((_, Some(scale))) = self.kde {
+        if let Some((_, scale)) = self.kde {
             settings.text_scale = Some(scale);
         }
         settings
@@ -717,8 +738,10 @@ mod tests {
     fn follows_plasma_s_font() {
         use crate::dbus::tests::signal;
         let path = kdeglobals_file("signal", &font("10"));
-        let mut d = watching(Settings::default());
-        d.kde = Some((path.clone(), kde_scale(&path)));
+        // GNOME's factor, if the portal had one, never shows on KDE.
+        let mut d = watching(LIGHT_LARGE);
+        let paths = vec![path.clone()];
+        d.kde = Some((paths.clone(), kde_scale(&paths)));
         assert_eq!(d.handle(message(&signal("refreshFonts"))).unwrap(), None);
         std::fs::write(&path, font("15")).unwrap();
         let s = d.handle(message(&signal("refreshFonts"))).unwrap();
@@ -729,7 +752,7 @@ mod tests {
         // The font key removed: Plasma's default, 1.
         std::fs::write(&path, "[General]\n").unwrap();
         let s = d.handle(message(&signal("ConfigChanged"))).unwrap();
-        assert_eq!(s, Some(Settings::default()));
+        assert_eq!(s.and_then(|s| s.text_scale), Some(1.0));
         assert!(d.pending.is_none(), "no Reads for a font change");
         std::fs::remove_file(path).unwrap();
     }
@@ -740,7 +763,8 @@ mod tests {
         use crate::dbus::tests::signal;
         let path = kdeglobals_file("pending", &font("10"));
         let mut d = watching(Settings::default());
-        d.kde = Some((path.clone(), kde_scale(&path)));
+        let paths = vec![path.clone()];
+        d.kde = Some((paths.clone(), kde_scale(&paths)));
         d.send_ask().unwrap();
         let (first, _) = d.pending.unwrap();
         std::fs::write(&path, font("15")).unwrap();
@@ -750,6 +774,22 @@ mod tests {
         let s = d.handle(scale(first + 1, 1.25)).unwrap();
         assert_eq!(s, Some(LIGHT_LARGE));
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// The user's font over the system's, and the system's without one.
+    #[test]
+    fn the_user_s_font_over_the_system_s() {
+        let system = kdeglobals_file("system", &font("12"));
+        let user = kdeglobals_file("user", &font("15"));
+        let none = kdeglobals_file("user-none", "[General]\nColorScheme=Breeze\n");
+        let missing = std::env::temp_dir().join("alias-calc-kdeglobals-missing");
+        assert_eq!(kde_scale(&[system.clone(), user.clone()]), 1.5);
+        assert_eq!(kde_scale(&[system.clone(), none.clone()]), 1.2);
+        assert_eq!(kde_scale(&[system.clone(), missing.clone()]), 1.2);
+        assert_eq!(kde_scale(&[missing, none.clone()]), 1.0);
+        for path in [system, user, none] {
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     /// Not on KDE, Plasma's signals are nothing.
@@ -771,7 +811,8 @@ mod tests {
         // Hello, five AddMatches, then the Reads as serials 7 and 8.
         let answers = [scheme_bytes(7, 2), scale_bytes(8, 1.0)].concat();
         let addr = fake_bus("desktop-kde", vec![(Duration::ZERO, answers)], false, false);
-        let (_, now) = Desktop::connect_at(vec![addr], Some(path.clone())).expect("connected");
+        let (_, now) =
+            Desktop::connect_at(vec![addr], Some(vec![path.clone()])).expect("connected");
         assert_eq!(now, LIGHT_LARGE);
         std::fs::remove_file(path).unwrap();
     }
@@ -821,7 +862,7 @@ mod tests {
         let mut times: Vec<f64> = (0..1000)
             .map(|_| {
                 let start = Instant::now();
-                assert_eq!(kde_scale(&path), Some(1.5));
+                assert_eq!(kde_scale(std::slice::from_ref(&path)), 1.5);
                 start.elapsed().as_secs_f64() * 1e6
             })
             .collect();
@@ -884,8 +925,8 @@ mod tests {
         let path = dir.join("kdeglobals");
         std::fs::write(&path, font("12")).unwrap();
         let start = Instant::now();
-        let (mut desktop, now) =
-            Desktop::connect_at(dbus::addresses(), Some(path.clone())).expect("a session bus");
+        let (mut desktop, now) = Desktop::connect_at(dbus::addresses(), Some(vec![path.clone()]))
+            .expect("a session bus");
         println!("connected and read in {:?}", start.elapsed());
         assert_eq!(now.text_scale, Some(1.2), "read at start");
 

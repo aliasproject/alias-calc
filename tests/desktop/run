@@ -23,5 +23,5 @@ for line in sys.stdin:
 [[ -x $test ]] || { echo "no test binary" >&2; exit 2; }
 export ALIAS_CALC_TEST_PORTAL_PY=$here/portal.py
 # One at a time: both change the private session bus's services.
-exec "$root/a11y/tests/atspi/isolate" "$test" --ignored --test-threads=1 --nocapture \
-  desktop::tests::follows_
+exec "$root/a11y/tests/atspi/isolate" "$test" --ignored --exact --test-threads=1 --nocapture \
+  desktop::tests::follows_the_desktop desktop::tests::follows_plasma_s_font_on_a_real_bus

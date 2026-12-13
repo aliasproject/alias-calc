@@ -44,17 +44,31 @@ sleep 0.5; grim /out/kde-20pt.png
 grep -q "text size changed" /tmp/live.log && echo "at 20 pt: text size changed, $(size)" || { echo "FAIL: no text size change after refreshFonts"; fail=1; }
 kill $app; wait $app 2>/dev/null
 font 15
-# What it costs: first frame (ms), open fds, and wakeups in 5 idle s.
-cost() { # label binary
-  t=""; for i in $(seq 10); do ALIAS_CALC_TRACE=1 $2 >/tmp/t.log 2>&1 & a=$!; sleep 0.4; t="$t $(grep -m1 "frame committed" /tmp/t.log | awk "{print \$2}")"; kill $a; wait $a 2>/dev/null; done
-  ALIAS_CALC_TRACE=1 $2 >/tmp/i.log 2>&1 & a=$!; sleep 1
-  fds=$(ls /proc/$a/fd | wc -l); before=$(grep -c "woke" /tmp/i.log); sleep 5; after=$(grep -c "woke" /tmp/i.log)
+# What it costs, before against after, taking turns so neither gets the
+# quieter moments: the first frame (ms) over 10 launches each; then, per
+# build, open fds and wakeups in 5 idle seconds, counted as the kernel's
+# voluntary context switches (every sleep the app wakes from: Wayland,
+# D-Bus or anything else).
+first() { ALIAS_CALC_TRACE=1 $1 >/tmp/t.log 2>&1 & a=$!; sleep 0.4; grep -m1 "frame committed" /tmp/t.log | awk "{print \$2}"; kill $a; wait $a 2>/dev/null; }
+tb=""; ta=""; ts=""
+for i in $(seq 10); do
+  tb="$tb $(first /w/alias-calc-before)"; ta="$ta $(first /w/alias-calc)"
+  ts="$ts $(XDG_CURRENT_DESKTOP=sway first /w/alias-calc)"
+done
+echo "first frame, KDE, before:$tb ms"
+echo "first frame, KDE, after: $ta ms"
+echo "first frame, sway, after:$ts ms"
+idle() { # label binary
+  $2 >/dev/null 2>&1 & a=$!; sleep 1
+  fds=$(ls /proc/$a/fd | wc -l)
+  w0=$(awk "/^voluntary_ctxt_switches/ {print \$2}" /proc/$a/status); sleep 5
+  w1=$(awk "/^voluntary_ctxt_switches/ {print \$2}" /proc/$a/status)
   kill $a; wait $a 2>/dev/null
-  echo "$1: first frame$t ms; $fds fds; $((after - before)) wakeups in 5 s idle"
+  echo "$1: $fds fds; $((w1 - w0)) wakeups in 5 s idle"
 }
-cost "KDE, before" /w/alias-calc-before
-cost "KDE, after " /w/alias-calc
-XDG_CURRENT_DESKTOP=sway cost "sway, after" /w/alias-calc
+idle "KDE, before" /w/alias-calc-before
+idle "KDE, after " /w/alias-calc
+XDG_CURRENT_DESKTOP=sway idle "sway, after" /w/alias-calc
 exit $fail
 '
 INSIDE
