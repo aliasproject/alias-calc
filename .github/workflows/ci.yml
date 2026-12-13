@@ -86,7 +86,7 @@ jobs:
             bash -n "a11y/tests/atspi/$script"
           done
           sh -n install.sh
-          for script in packaging/desktops/run packaging/desktops/inside tests/frame/run tests/frame/inside; do bash -n "$script"; done
+          for script in packaging/desktops/run packaging/desktops/inside tests/frame/run tests/frame/inside tests/desktop/kde; do bash -n "$script"; done
       # A staged install and uninstall of the release build, as the
       # PKGBUILD does it, and the installed desktop entry checked.
       - name: Install and uninstall

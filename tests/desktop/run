@@ -3,7 +3,8 @@
 # through a real session bus, in a private session
 # (a11y/tests/atspi/isolate): portal.py stands in for the settings portal,
 # and the ignored test follows_the_desktop starts it, changes its settings,
-# and restarts it.
+# and restarts it. follows_plasma_s_font_on_a_real_bus sends Plasma's font
+# signals, as Plasma does, and checks kdeglobals is read again.
 #
 #   tests/desktop/run
 #
@@ -21,4 +22,6 @@ for line in sys.stdin:
         print(m["executable"])')
 [[ -x $test ]] || { echo "no test binary" >&2; exit 2; }
 export ALIAS_CALC_TEST_PORTAL_PY=$here/portal.py
-exec "$root/a11y/tests/atspi/isolate" "$test" --ignored --exact desktop::tests::follows_the_desktop --nocapture
+# One at a time: both change the private session bus's services.
+exec "$root/a11y/tests/atspi/isolate" "$test" --ignored --test-threads=1 --nocapture \
+  desktop::tests::follows_
