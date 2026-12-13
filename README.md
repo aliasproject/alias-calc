@@ -87,7 +87,7 @@ The numpad works with NumLock on or off. Copy leaves out separators. Paste takes
 
 Colours follow the live aliasOS theme (`~/.local/state/aliasos/current/theme/colors.toml`), falling back to Omarchy's, and change as soon as the theme does. Text follows the aliasOS text size (`aliasos-display-text-size`).
 
-On other desktops (GNOME, KDE, COSMIC), with neither theme, the calculator follows the desktop's light or dark setting with a built-in light or dark palette, and GNOME's text size, both from the settings portal (`org.freedesktop.portal.Settings`), and changes as soon as they do. On KDE Plasma, the text size is the general font's size in `~/.config/kdeglobals` over Plasma's default of 10 pt, read again when Plasma announces a change (the portal never updates it). Both palettes meet WCAG 2.2 AA, checked by `design/build --check`.
+On other desktops (GNOME, KDE, COSMIC), with neither theme, the calculator follows the desktop's light or dark setting with a built-in light or dark palette, and GNOME's text size, both from the settings portal (`org.freedesktop.portal.Settings`), and changes as soon as they do. On KDE Plasma, the text size is the general font's size in `~/.config/kdeglobals` (or the system's, in `XDG_CONFIG_DIRS`, when yours sets none) over Plasma's default of 10 pt, read again when Plasma announces a change (the portal never updates it). With no font set, or one sized in pixels, it's Plasma's default size. Both palettes meet WCAG 2.2 AA, checked by `design/build --check`.
 
 ### Title bar
 

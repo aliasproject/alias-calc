@@ -9,8 +9,8 @@
 //!   Text and its scaling slider (1.0 is the default).
 //! - On KDE Plasma (`XDG_CURRENT_DESKTOP` names KDE), the general font's
 //!   point size in `kdeglobals` (`[General] font`) over Plasma's default of
-//!   10 pt (ALI-3123): `~/.config/kdeglobals`, else the system's
-//!   `/etc/xdg/kdeglobals`, as KConfig layers them. The portal offers that font too, but as
+//!   10 pt (ALI-3123): `~/.config/kdeglobals`, else the system's in
+//!   `XDG_CONFIG_DIRS` (`/etc/xdg` by default), as KConfig layers them. The portal offers that font too, but as
 //!   it was when the portal started: it never follows a change. So the file
 //!   is read once at start, and again when Plasma announces a change on the
 //!   same connection: `ConfigChanged` on `/kdeglobals` (kwriteconfig6
@@ -70,45 +70,61 @@ const KDE_MATCHES: [&str; 2] = [
 /// fontssettings.kcfg).
 const KDE_DEFAULT_PT: f32 = 10.0;
 
-/// The system's kdeglobals, under the user's.
-const SYSTEM_KDEGLOBALS: &str = "/etc/xdg/kdeglobals";
-
-/// The kdeglobals files when the session is KDE Plasma's, the system's then
-/// the user's: a later file's font wins.
+/// The kdeglobals files when the session is KDE Plasma's, in the order
+/// KConfig layers them: the system's (`XDG_CONFIG_DIRS`, `/etc/xdg` by
+/// default, the first the most important) then the user's. A later file's
+/// font wins.
 fn kdeglobals() -> Option<Vec<PathBuf>> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok()?;
     if !desktop.split(':').any(|d| d.eq_ignore_ascii_case("KDE")) {
         return None;
     }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(vec![
-        PathBuf::from(SYSTEM_KDEGLOBALS),
-        PathBuf::from(home).join(".config/kdeglobals"),
-    ])
+    let dirs = std::env::var("XDG_CONFIG_DIRS")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/etc/xdg".into());
+    let mut paths: Vec<PathBuf> = dirs
+        .split(':')
+        .rev()
+        .filter(|d| d.starts_with('/'))
+        .map(|d| PathBuf::from(d).join("kdeglobals"))
+        .collect();
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        paths.push(PathBuf::from(home).join(".config/kdeglobals"));
+    }
+    Some(paths)
 }
 
 /// The text scale the kdeglobals files set: the general font's size over
-/// Plasma's default, from the last file that has one. 1 when none does,
-/// Plasma's default.
+/// Plasma's default, from the last file that sets the font. 1 when none
+/// does, or the font it sets is sized in pixels: Plasma's default.
 fn kde_scale(paths: &[PathBuf]) -> f32 {
-    // The user's first: the system's is read only when it sets none.
+    // The user's first: a system file is read only when the files above
+    // it set no font.
     paths
         .iter()
         .rev()
         .find_map(|path| {
             std::fs::read_to_string(path)
                 .ok()
-                .and_then(|text| general_font_pt(&text))
+                .and_then(|text| general_font(&text))
         })
+        .flatten()
         .map_or(1.0, |pt| pt / KDE_DEFAULT_PT)
 }
 
-/// The point size in `[General] font`, as KConfig writes it: a QFont
-/// string, family first, then the size in points (-1 when it's set in
-/// pixels, which isn't followed). Flags such as `[$i]` on the group or key
-/// are allowed; a translated value (`font[de]`) and subgroups
-/// (`[General][Sub]`) aren't the key. The last one wins, as in KConfig.
+#[cfg(test)]
 fn general_font_pt(text: &str) -> Option<f32> {
+    general_font(text).flatten()
+}
+
+/// `[General] font`, as KConfig writes it: None when the file doesn't set
+/// it, else its point size. The value is a QFont string, family first, then
+/// the size in points (-1 when it's set in pixels, which isn't followed:
+/// Some(None)). Flags such as `[$i]` on the group or key are allowed; a
+/// translated value (`font[de]`) and subgroups (`[General][Sub]`) aren't
+/// the key. The last one wins, as in KConfig.
+fn general_font(text: &str) -> Option<Option<f32>> {
     let mut in_general = false;
     let mut pt = None;
     for line in text.lines() {
@@ -134,11 +150,13 @@ fn general_font_pt(text: &str) -> Option<f32> {
         if name.trim() != "font" || !flags.starts_with('$') {
             continue;
         }
-        pt = value
-            .split(',')
-            .nth(1)
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0);
+        pt = Some(
+            value
+                .split(',')
+                .nth(1)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0),
+        );
     }
     pt
 }
@@ -615,7 +633,9 @@ mod tests {
 
         // No portal: nothing said, and asking doesn't start one (the
         // system's portal is activatable on this bus too).
-        let (mut desktop, settings) = Desktop::connect().expect("a session bus");
+        // Not KDE's: this checks the portal, whatever desktop runs it.
+        let (mut desktop, settings) =
+            Desktop::connect_at(dbus::addresses(), None).expect("a session bus");
         assert_eq!(settings, Settings::default(), "no portal");
         std::thread::sleep(Duration::from_millis(300));
         assert!(!owned(), "asking started a portal");
@@ -632,7 +652,7 @@ mod tests {
             Duration::from_secs(2),
             "the portal starting (dark)",
         );
-        let (_, settings) = Desktop::connect().expect("a session bus");
+        let (_, settings) = Desktop::connect_at(dbus::addresses(), None).expect("a session bus");
         assert_eq!(settings, dark, "read at start");
 
         // The desktop switching to light, then larger text.
@@ -787,6 +807,11 @@ mod tests {
         assert_eq!(kde_scale(&[system.clone(), none.clone()]), 1.2);
         assert_eq!(kde_scale(&[system.clone(), missing.clone()]), 1.2);
         assert_eq!(kde_scale(&[missing, none.clone()]), 1.0);
+        // A font sized in pixels is still the user's: Plasma's default, not
+        // the system's size.
+        let pixels = kdeglobals_file("user-px", &font("-1"));
+        assert_eq!(kde_scale(&[system.clone(), pixels.clone()]), 1.0);
+        std::fs::remove_file(pixels).unwrap();
         for path in [system, user, none] {
             std::fs::remove_file(path).unwrap();
         }
