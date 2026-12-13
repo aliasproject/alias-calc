@@ -13,8 +13,8 @@
 # pkgver changes. After changing either, regenerate .SRCINFO with
 # makepkg --printsrcinfo > .SRCINFO.
 pkgname=alias-calc
-_commit='396a7461013dc28d48a72fa0fe9d0774542e1516'
-pkgver=0.2.0
+_commit='ce7c87a9f106dac25b4219e1f5800f2f712415eb'
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='A tiny, instant calculator for Wayland desktops'
 arch=('x86_64' 'aarch64')
