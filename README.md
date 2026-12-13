@@ -34,7 +34,7 @@
 - **Quiet.** One thread, and nothing wakes it while it's idle except the compositor's ping.
 - **Small.** A 1.13 MB binary. Besides the C runtime (libc, libm, libgcc_s) it links only libxkbcommon, with a pure-Rust Wayland client.
 - **Exact.** Numbers are decimals, not floats, so 0.1 + 0.2 is 0.3 and 16-digit integers show exactly.
-- **Follows your desktop.** It takes the live aliasOS or Omarchy theme, or the desktop's light or dark setting and GNOME's text size. Its built-in palettes meet WCAG 2.2 AA, and with any theme a colour that would be hard to read is adjusted.
+- **Follows your desktop.** It takes the live aliasOS or Omarchy theme, or the desktop's light or dark setting and GNOME's or KDE Plasma's text size. Its built-in palettes meet WCAG 2.2 AA, and with any theme a colour that would be hard to read is adjusted.
 - **Keyboard and screen reader.** Every key has a shortcut, focus moves with Tab and the arrows, and each key is a named button for a screen reader.
 - **Scriptable.** `--keys`, `--eval` and `--render` run the real engine without a window, with JSON output.
 
@@ -87,7 +87,7 @@ The numpad works with NumLock on or off. Copy leaves out separators. Paste takes
 
 Colours follow the live aliasOS theme (`~/.local/state/aliasos/current/theme/colors.toml`), falling back to Omarchy's, and change as soon as the theme does. Text follows the aliasOS text size (`aliasos-display-text-size`).
 
-On other desktops (GNOME, KDE, COSMIC), with neither theme, the calculator follows the desktop's light or dark setting with a built-in light or dark palette, and GNOME's text size, both from the settings portal (`org.freedesktop.portal.Settings`), and changes as soon as they do. Both palettes meet WCAG 2.2 AA, checked by `design/build --check`.
+On other desktops (GNOME, KDE, COSMIC), with neither theme, the calculator follows the desktop's light or dark setting with a built-in light or dark palette, and GNOME's text size, both from the settings portal (`org.freedesktop.portal.Settings`), and changes as soon as they do. On KDE Plasma, the text size is the general font's size in `~/.config/kdeglobals` (or the system's, in `XDG_CONFIG_DIRS`, when yours sets none) over Plasma's default of 10 pt, read again when Plasma announces a change (the portal never updates it). With no font set, or one sized in pixels, it's Plasma's default size. Both palettes meet WCAG 2.2 AA, checked by `design/build --check`.
 
 ### Title bar
 
@@ -178,7 +178,7 @@ aliasOS packages it from the `alias-calc` PKGBUILD in aliasos-pkgs, which builds
 <details>
 <summary><strong>Desktop settings</strong>: <code>tests/desktop/</code></summary>
 
-`tests/desktop/run` checks the light or dark setting and text size against a stand-in settings portal on a private bus, and `tests/desktop/screenshots` shows it in headless sway.
+`tests/desktop/run` checks the light or dark setting and text size against a stand-in settings portal on a private bus, and KDE Plasma's text size through Plasma's own change signals. `tests/desktop/screenshots` shows it in headless sway, and `tests/desktop/kde BINARY [BEFORE]` shows the window following a Plasma font change there, with what it costs against an older build.
 
 </details>
 

@@ -1,0 +1,78 @@
+#!/bin/bash
+# The real window following KDE Plasma's text size (src/desktop.rs), in a
+# throwaway container: headless sway on a private session bus, with
+# XDG_CURRENT_DESKTOP=KDE and a scratch ~/.config/kdeglobals at 15 pt. It
+# checks the window opens at 1.5x, then changes the font to 20 pt and sends
+# refreshFonts as System Settings does, and checks the window follows.
+# Screenshots go to OUT (kde-15pt.png, kde-20pt.png).
+#
+# It also prints what the change costs, against BEFORE-BINARY (default:
+# BINARY), from the app's trace and /proc: the first frame over 10 launches,
+# open fds, and wakeups over 5 idle seconds. Times in a container are a
+# sanity check, not a benchmark.
+#
+#   tests/desktop/kde BINARY [BEFORE-BINARY] [OUT]
+#
+# Uses the image from packaging/desktops/Dockerfile (alias-calc-desk:local),
+# with --cap-add SYS_NICE for sway's file capability.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath -m "${3:-${XDG_CACHE_HOME:-$HOME/.cache}/alias-calc-screenshots}"); mkdir -p "$out"
+w=$(mktemp -d "$out/w.XXXX"); trap 'rm -rf "$w"' EXIT
+cp "$1" "$w/alias-calc"; cp "${2:-$1}" "$w/alias-calc-before"
+cat > "$w/kde.sh" <<'INSIDE'
+#!/bin/bash
+set -u
+export XDG_RUNTIME_DIR=/tmp/rt; mkdir -p -m 700 $XDG_RUNTIME_DIR
+export HOME=/tmp/home; mkdir -p $HOME/.config
+exec dbus-run-session -- bash -c '
+font() { printf "[General]\nfont=Noto Sans,%s,-1,5,400,0,0,0,0,0,0,0,0,0,0,1\n" "$1" > $HOME/.config/kdeglobals; }
+printf "output HEADLESS-1 resolution 1000x1000\nfor_window [app_id=\".*\"] floating enable\n" > /tmp/s.conf
+WLR_BACKENDS=headless WLR_RENDERER=pixman sway -c /tmp/s.conf >/tmp/sway.log 2>&1 &
+for _ in $(seq 100); do [ -S $XDG_RUNTIME_DIR/wayland-1 ] && break; sleep 0.1; done
+export WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=KDE
+fail=0
+# Opens at 15 pt (1.5x), then follows 20 pt (2x) on refreshFonts.
+font 15
+ALIAS_CALC_TRACE=1 /w/alias-calc >/tmp/live.log 2>&1 & app=$!
+sleep 1.2; grim /out/kde-15pt.png
+size() { grep "frame committed" /tmp/live.log | tail -1 | grep -o "[0-9]\+x[0-9]\+"; }
+echo "at 15 pt: $(size)"
+font 20
+busctl --user emit /KDEPlatformTheme org.kde.KDEPlatformTheme refreshFonts
+sleep 0.5; grim /out/kde-20pt.png
+grep -q "text size changed" /tmp/live.log && echo "at 20 pt: text size changed, $(size)" || { echo "FAIL: no text size change after refreshFonts"; fail=1; }
+kill $app; wait $app 2>/dev/null
+# At 10 pt, the Plasma default, so every build draws the same 320x480 frame:
+# a larger font draws a larger first frame, which costs more to draw.
+font 10
+# What it costs, before against after, taking turns so neither gets the
+# quieter moments: the first frame (ms) over 10 launches each; then, per
+# build, open fds and wakeups in 5 idle seconds, counted as the kernel
+# voluntary context switches (every sleep the app wakes from: Wayland,
+# D-Bus or anything else).
+first() { ALIAS_CALC_TRACE=1 $1 >/tmp/t.log 2>&1 & a=$!; sleep 0.4; grep -m1 "frame committed" /tmp/t.log | awk "{print \$2}"; kill $a; wait $a 2>/dev/null; }
+tb=""; ta=""; ts=""
+for i in $(seq 10); do
+  tb="$tb $(first /w/alias-calc-before)"; ta="$ta $(first /w/alias-calc)"
+  ts="$ts $(XDG_CURRENT_DESKTOP=sway first /w/alias-calc)"
+done
+echo "first frame, KDE, before:$tb ms"
+echo "first frame, KDE, after: $ta ms"
+echo "first frame, sway, after:$ts ms"
+idle() { # label binary
+  $2 >/dev/null 2>&1 & a=$!; sleep 1
+  fds=$(ls /proc/$a/fd | wc -l)
+  w0=$(awk "/^voluntary_ctxt_switches/ {print \$2}" /proc/$a/status); sleep 5
+  w1=$(awk "/^voluntary_ctxt_switches/ {print \$2}" /proc/$a/status)
+  kill $a; wait $a 2>/dev/null
+  echo "$1: $fds fds; $((w1 - w0)) wakeups in 5 s idle"
+}
+idle "KDE, before" /w/alias-calc-before
+idle "KDE, after " /w/alias-calc
+XDG_CURRENT_DESKTOP=sway idle "sway, after" /w/alias-calc
+exit $fail
+'
+INSIDE
+chmod +x "$w/kde.sh"
+docker run --rm --cap-add SYS_NICE -v "$w":/w:ro -v "$out":/out alias-calc-desk:local /w/kde.sh
