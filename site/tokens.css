@@ -72,7 +72,7 @@
   --web-hero-narrow-weight: 300;
   --web-hero-narrow-line-height: 1.05;
   --web-hero-narrow-letter-spacing: -0.02em;
-  /* Benchmark figures (3.0 ms, 2.4 MiB): the result style, smaller. */
+  /* Benchmark figures (2.9 ms, 2.5 MiB): the result style, smaller. */
   --web-stat-size: 2.75rem;
   --web-stat-weight: 300;
   --web-stat-line-height: 1;

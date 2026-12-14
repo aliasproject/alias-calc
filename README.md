@@ -30,7 +30,7 @@
 
 ## Highlights
 
-- **Instant.** The window is on screen 3.0 ms after launch, using 2.4 MiB of memory.<sup><a href="#fn1">1</a></sup>
+- **Instant.** The window is on screen 2.9 ms after launch, using 2.5 MiB of memory.<sup><a href="#fn1">1</a></sup>
 - **Quiet.** One thread, and nothing wakes it while it's idle except the compositor's ping.
 - **Small.** A 1.14 MB binary. Besides the C runtime (libc, libm, libgcc_s) it links only libxkbcommon, with a pure-Rust Wayland client.
 - **Exact.** Numbers are decimals, not floats, so 0.1 + 0.2 is 0.3 and 16-digit integers show exactly.
@@ -38,7 +38,7 @@
 - **Keyboard and screen reader.** Every key has a shortcut, focus moves with Tab and the arrows, and each key is a named button for a screen reader.
 - **Scriptable.** `--keys`, `--eval` and `--render` run the real engine without a window, with JSON output.
 
-<a id="fn1"></a><sup>1</sup> Median of 10 runs of 0.1.2 with [`bench/run`](#benchmark), on Hyprland 0.57 with a 4K display at scale 1, as on the [website](https://aliasproject.github.io/alias-calc/#benchmarks). Memory is proportional set size. The binary size is the 0.3.0 release build.
+<a id="fn1"></a><sup>1</sup> Median of 10 runs of the 0.3.0 package with [`bench/run`](#benchmark), on Hyprland 0.57.2 with a 4K display at scale 1, as on the [website](https://aliasproject.github.io/alias-calc/#benchmarks). Memory is proportional set size. The binary size is the 0.3.0 release build.
 
 ## Install
 
@@ -247,7 +247,7 @@ Hyprland pings every window every 1.5 s to check that it still responds (`xdg_wm
 
 The website, https://aliasproject.github.io/alias-calc/, is the static files in `site/`, with no build step. `.github/workflows/pages.yml` publishes it when `site/` changes on main. To preview it, serve the folder (`python3 -m http.server -d site`) and open http://localhost:8000.
 
-Its design values come from `site/tokens.css`, which `design/build` generates from `design/tokens.json` (`design/README.md`). Change a value there, never in `style.css`. The benchmark figures on the page come from one `bench/run --bin /usr/bin/alias-calc` table; when they change, replace all of them from a new run.
+Its design values come from `site/tokens.css`, which `design/build` generates from `design/tokens.json` (`design/README.md`). Change a value there, never in `style.css`. The benchmark figures on the page come from one `bench/run --bin` table of the latest release's aliasOS package binary (`/usr/bin/alias-calc` if that release is installed, otherwise `usr/bin/alias-calc` extracted from the package); when they change, replace all of them from a new run.
 
 ## Licence
 
