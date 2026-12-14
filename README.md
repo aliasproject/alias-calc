@@ -30,7 +30,7 @@
 
 ## Highlights
 
-- **Instant.** The window is on screen 3.0 ms after launch, using 2.4 MiB of memory.<sup><a href="#fn1">1</a></sup>
+- **Instant.** The window is on screen 2.9 ms after launch, using 2.5 MiB of memory.<sup><a href="#fn1">1</a></sup>
 - **Quiet.** One thread, and nothing wakes it while it's idle except the compositor's ping.
 - **Small.** A 1.14 MB binary. Besides the C runtime (libc, libm, libgcc_s) it links only libxkbcommon, with a pure-Rust Wayland client.
 - **Exact.** Numbers are decimals, not floats, so 0.1 + 0.2 is 0.3 and 16-digit integers show exactly.
@@ -38,7 +38,7 @@
 - **Keyboard and screen reader.** Every key has a shortcut, focus moves with Tab and the arrows, and each key is a named button for a screen reader.
 - **Scriptable.** `--keys`, `--eval` and `--render` run the real engine without a window, with JSON output.
 
-<a id="fn1"></a><sup>1</sup> Median of 10 runs of 0.1.2 with [`bench/run`](#benchmark), on Hyprland 0.57 with a 4K display at scale 1, as on the [website](https://aliasproject.github.io/alias-calc/#benchmarks). Memory is proportional set size. The binary size is the 0.3.0 release build.
+<a id="fn1"></a><sup>1</sup> Median of 10 runs of the 0.3.0 package with [`bench/run`](#benchmark), on Hyprland 0.57.2 with a 4K display at scale 1, as on the [website](https://aliasproject.github.io/alias-calc/#benchmarks). Memory is proportional set size. The binary size is the 0.3.0 release build.
 
 ## Install
 
